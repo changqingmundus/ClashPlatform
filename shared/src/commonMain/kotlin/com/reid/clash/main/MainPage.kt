@@ -1,0 +1,173 @@
+package com.reid.clash.main
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DataUsage
+import androidx.compose.material.icons.outlined.InsertChart
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.TableChart
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import com.reid.clash.main.pages.OverviewPage
+import com.reid.clash.main.pages.ProfilesPage
+import com.reid.clash.main.pages.ProxiesPage
+import com.reid.clash.main.pages.SettingsPage
+
+private enum class MainDestination(val title: String, val icon: ImageVector) {
+    Overview("概览", Icons.Outlined.InsertChart),
+    Profiles("配置", Icons.Outlined.TableChart),
+    Proxy("代理", Icons.Outlined.DataUsage),
+    Settings("设置", Icons.Outlined.Settings)
+}
+
+private val ClashLightColorScheme =
+    lightColorScheme(
+        primary = Color(0xFF28528A),
+        onPrimary = Color.White,
+        primaryContainer = Color(0xFFD9E6FA),
+        onPrimaryContainer = Color(0xFF0E2647),
+        secondaryContainer = Color(0xFFEEF2F6),
+        onSecondaryContainer = Color(0xFF1E293B),
+        background = Color(0xFFF8FAFC),
+        onBackground = Color(0xFF0F172A),
+        surface = Color.White,
+        onSurface = Color(0xFF0F172A),
+        outlineVariant = Color(0xFFE2E8F0)
+    )
+
+@Composable
+fun ClashTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = ClashLightColorScheme, content = content)
+}
+
+@Composable
+fun MainPage() {
+    var selectedDestination by remember { mutableIntStateOf(0) }
+    val destinations = MainDestination.entries
+
+    ClashTheme {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val wideLayout = maxWidth >= 700.dp
+
+            if (wideLayout) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    NavigationRail(
+                        containerColor = Color(0xFFF3F6FA),
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    ) {
+                        Spacer(Modifier.weight(1f))
+                        destinations.forEachIndexed { index, item ->
+                            NavigationRailItem(
+                                selected = selectedDestination == index,
+                                onClick = { selectedDestination = index },
+                                icon = {
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = item.title
+                                    )
+                                },
+                                label = { Text(item.title) },
+                                alwaysShowLabel = true,
+                                colors =
+                                    NavigationRailItemDefaults.colors(
+                                        selectedIconColor =
+                                            MaterialTheme.colorScheme
+                                                .onPrimaryContainer,
+                                        selectedTextColor =
+                                            MaterialTheme.colorScheme.onSurface,
+                                        indicatorColor =
+                                            MaterialTheme.colorScheme
+                                                .primaryContainer,
+                                        unselectedIconColor =
+                                            MaterialTheme.colorScheme.onSurface
+                                                .copy(alpha = 0.75f),
+                                        unselectedTextColor =
+                                            MaterialTheme.colorScheme.onSurface
+                                                .copy(alpha = 0.75f)
+                                    )
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        MainPageContent(selectedIndex = selectedDestination)
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        MainPageContent(selectedIndex = selectedDestination)
+                    }
+
+                    NavigationBar(
+                        containerColor = Color(0xFFF3F6FA),
+                        tonalElevation = NavigationBarDefaults.Elevation
+                    ) {
+                        destinations.forEachIndexed { index, item ->
+                            NavigationBarItem(
+                                selected = selectedDestination == index,
+                                onClick = { selectedDestination = index },
+                                icon = {
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = item.title
+                                    )
+                                },
+                                label = { Text(item.title) },
+                                colors =
+                                    NavigationBarItemDefaults.colors(
+                                        selectedIconColor =
+                                            MaterialTheme.colorScheme
+                                                .onPrimaryContainer,
+                                        selectedTextColor =
+                                            MaterialTheme.colorScheme.onSurface,
+                                        indicatorColor =
+                                            MaterialTheme.colorScheme
+                                                .primaryContainer
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MainPageContent(selectedIndex: Int) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        when (selectedIndex) {
+            0 -> OverviewPage()
+            1 -> ProfilesPage()
+            2 -> ProxiesPage()
+            3 -> SettingsPage()
+        }
+    }
+}
