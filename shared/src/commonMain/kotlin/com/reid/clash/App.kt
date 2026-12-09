@@ -8,8 +8,11 @@ import com.reid.clash.main.MainPage
 
 @Composable
 @Preview
-fun App() {
+fun App(
+    onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null
+) {
     MaterialTheme {
-        MainPage()
+        // 👇 把参数传给 MainPage
+        MainPage(onSystemProxyToggle = onSystemProxyToggle)
     }
 }

@@ -8,11 +8,9 @@ plugins {
 
 dependencies {
     implementation(project(":shared"))
-
-    implementation(libs.compose.ui)
-    implementation(libs.kotlinx.coroutinesSwing)
-
-    implementation(libs.compose.uiToolingPreview)
+    implementation(compose.desktop.currentOs)
+    implementation(compose.foundation)
+    implementation(compose.material3)
 }
 
 compose.desktop {

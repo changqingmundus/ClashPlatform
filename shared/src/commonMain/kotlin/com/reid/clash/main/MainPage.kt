@@ -66,7 +66,9 @@ fun ClashTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-fun MainPage() {
+fun MainPage(
+    onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null
+) {
     var selectedDestination by remember { mutableIntStateOf(0) }
     val destinations = MainDestination.entries
 
@@ -116,13 +118,19 @@ fun MainPage() {
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        MainPageContent(selectedIndex = selectedDestination)
+                        MainPageContent(
+                            selectedIndex = selectedDestination,
+                            onSystemProxyToggle = onSystemProxyToggle
+                        )
                     }
                 }
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        MainPageContent(selectedIndex = selectedDestination)
+                        MainPageContent(
+                            selectedIndex = selectedDestination,
+                            onSystemProxyToggle = onSystemProxyToggle
+                        )
                     }
 
                     NavigationBar(
@@ -161,10 +169,13 @@ fun MainPage() {
 }
 
 @Composable
-private fun MainPageContent(selectedIndex: Int) {
+private fun MainPageContent(
+    selectedIndex: Int,
+    onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?
+) {
     Box(modifier = Modifier.fillMaxSize()) {
         when (selectedIndex) {
-            0 -> OverviewPage()
+            0 -> OverviewPage(onSystemProxyToggle = onSystemProxyToggle)
             1 -> ProfilesPage()
             2 -> ProxiesPage()
             3 -> SettingsPage()
