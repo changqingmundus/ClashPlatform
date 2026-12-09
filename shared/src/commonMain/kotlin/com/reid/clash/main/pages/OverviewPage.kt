@@ -1,3 +1,4 @@
+
 package com.reid.clash.main.pages
 
 import androidx.compose.foundation.BorderStroke
@@ -62,12 +63,14 @@ fun OverviewPage(
     var httpSocksEnabled by remember { mutableStateOf(false) }
     var externalCtrlEnabled by remember { mutableStateOf(false) }
     var statusTip by remember { mutableStateOf<String?>(null) }
+    var proxyLoading by remember { mutableStateOf(false) }
 
     val resolvedLogoBitmap = remember {
         loadImageBitmapFromFiles(
             baseNames = listOf("clash-multiplatform", "clash", "app", "icon", "logo")
         )
     }
+
     val resolvedQuestionBitmap = remember {
         loadImageBitmapFromFiles(
             baseNames = listOf("question", "help", "info")
@@ -76,14 +79,38 @@ fun OverviewPage(
 
     val modes = listOf("直连", "全局", "规则", "脚本")
 
+    // 系统代理开关：调用 main.kt 中传入的 Mihomo 控制回调
     val handleSystemProxyChange: (Boolean) -> Unit = { targetEnabled ->
-        systemProxy = targetEnabled
-        if (onSystemProxyToggle != null) {
-            onSystemProxyToggle(targetEnabled) { success, msg ->
-                if (!success) {
-                    systemProxy = !targetEnabled
+
+        if (!proxyLoading) {
+            if (onSystemProxyToggle == null) {
+                statusTip = "系统代理功能尚未连接"
+            } else {
+                proxyLoading = true
+                statusTip = if (targetEnabled) {
+                    "正在启动 Mihomo..."
+                } else {
+                    "正在关闭系统代理..."
                 }
-                statusTip = msg
+
+                onSystemProxyToggle(targetEnabled) { success, msg ->
+
+                    if (success) {
+                        systemProxy = targetEnabled
+                    }
+
+                    proxyLoading = false
+
+                    statusTip = msg ?: if (success) {
+                        if (targetEnabled) {
+                            "Mihomo 已启动，系统代理已开启"
+                        } else {
+                            "系统代理已关闭"
+                        }
+                    } else {
+                        "操作失败"
+                    }
+                }
             }
         }
     }
@@ -117,12 +144,14 @@ fun OverviewPage(
                         questionBitmap = resolvedQuestionBitmap,
                         modifier = Modifier.weight(1f)
                     )
+
                     RightOverviewColumn(
                         modes = modes,
                         selectedMode = selectedMode,
                         onSelectMode = { selectedMode = it },
                         systemProxy = systemProxy,
                         onSystemProxyChange = handleSystemProxyChange,
+                        proxyLoading = proxyLoading,
                         tunEnabled = tunEnabled,
                         onTunChange = { tunEnabled = it },
                         dnsEnabled = dnsEnabled,
@@ -140,12 +169,14 @@ fun OverviewPage(
                     questionBitmap = resolvedQuestionBitmap,
                     modifier = Modifier.fillMaxWidth()
                 )
+
                 RightOverviewColumn(
                     modes = modes,
                     selectedMode = selectedMode,
                     onSelectMode = { selectedMode = it },
                     systemProxy = systemProxy,
                     onSystemProxyChange = handleSystemProxyChange,
+                    proxyLoading = proxyLoading,
                     tunEnabled = tunEnabled,
                     onTunChange = { tunEnabled = it },
                     dnsEnabled = dnsEnabled,
@@ -156,6 +187,29 @@ fun OverviewPage(
                     onExternalCtrlChange = { externalCtrlEnabled = it },
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+
+            // 显示系统代理操作状态和错误信息
+            statusTip?.let { message ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (proxyLoading) {
+                        Color(0xFFD8E5FA)
+                    } else {
+                        Color(0xFFEEF1FA)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = message,
+                        color = Color(0xFF26364A),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(
+                            horizontal = 14.dp,
+                            vertical = 10.dp
+                        )
+                    )
+                }
             }
         }
     }
@@ -174,7 +228,10 @@ private fun HighQualityImage(
                 srcOffset = IntOffset.Zero,
                 srcSize = IntSize(bitmap.width, bitmap.height),
                 dstOffset = IntOffset.Zero,
-                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                dstSize = IntSize(
+                    size.width.roundToInt(),
+                    size.height.roundToInt()
+                ),
                 filterQuality = FilterQuality.High
             )
         }
@@ -210,6 +267,7 @@ private fun LeftOverviewColumn(
                     modifier = Modifier.size(34.dp)
                 )
             }
+
             Text(
                 text = "Clash",
                 style = MaterialTheme.typography.headlineSmall,
@@ -240,6 +298,7 @@ private fun LeftOverviewColumn(
                         modifier = Modifier.size(22.dp)
                     )
                 }
+
                 Column {
                     Text(
                         text = "无配置文件",
@@ -307,20 +366,26 @@ private fun LeftOverviewColumn(
                 StatLine("代理下载", "0 Bytes")
 
                 Spacer(Modifier.height(6.dp))
+
                 Button(
                     onClick = {},
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary
                     )
-                ) { Text("管理外部引用") }
+                ) {
+                    Text("管理外部引用")
+                }
+
                 Button(
                     onClick = {},
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary
                     )
-                ) { Text("清除统计信息") }
+                ) {
+                    Text("清除统计信息")
+                }
             }
         }
     }
@@ -333,6 +398,7 @@ private fun RightOverviewColumn(
     onSelectMode: (String) -> Unit,
     systemProxy: Boolean,
     onSystemProxyChange: (Boolean) -> Unit,
+    proxyLoading: Boolean,
     tunEnabled: Boolean,
     onTunChange: (Boolean) -> Unit,
     dnsEnabled: Boolean,
@@ -360,10 +426,15 @@ private fun RightOverviewColumn(
             ) {
                 modes.forEach { mode ->
                     val active = selectedMode == mode
+
                     Surface(
                         onClick = { onSelectMode(mode) },
                         shape = RoundedCornerShape(10.dp),
-                        color = if (active) Color(0xFF28558D) else Color.Transparent,
+                        color = if (active) {
+                            Color(0xFF28558D)
+                        } else {
+                            Color.Transparent
+                        },
                         modifier = Modifier.weight(1f)
                     ) {
                         Box(
@@ -372,8 +443,16 @@ private fun RightOverviewColumn(
                         ) {
                             Text(
                                 text = mode,
-                                color = if (active) Color.White else Color(0xFF26364A),
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                color = if (active) {
+                                    Color.White
+                                } else {
+                                    Color(0xFF26364A)
+                                },
+                                fontWeight = if (active) {
+                                    FontWeight.SemiBold
+                                } else {
+                                    FontWeight.Normal
+                                }
                             )
                         }
                     }
@@ -381,7 +460,13 @@ private fun RightOverviewColumn(
             }
         }
 
-        OverviewSwitchCard("系统代理", systemProxy, onSystemProxyChange)
+        OverviewSwitchCard(
+            title = "系统代理",
+            checked = systemProxy,
+            onCheckedChange = onSystemProxyChange,
+            enabled = !proxyLoading
+        )
+
         OverviewSwitchCard("TUN", tunEnabled, onTunChange)
         OverviewSwitchCard("DNS 服务器", dnsEnabled, onDnsChange)
         OverviewSwitchCard("HTTP 与 Socks5", httpSocksEnabled, onHttpSocksChange)
@@ -401,19 +486,23 @@ private fun loadImageBitmapFromFiles(baseNames: List<String>): ImageBitmap? {
         File("shared"),
         File("shared/src/commonMain/composeResources")
     )
+
     val extensions = listOf("png", "ico")
 
     for (root in searchRoots) {
         if (!root.exists() || !root.isDirectory) continue
+
         for (name in baseNames) {
             for (ext in extensions) {
                 val file = File(root, "$name.$ext")
                 if (!file.exists() || !file.isFile) continue
+
                 val image = decodeImageFile(file) ?: continue
                 return image.toComposeImageBitmap()
             }
         }
     }
+
     return null
 }
 
@@ -423,6 +512,7 @@ private fun decodeImageFile(file: File): BufferedImage? {
     } catch (_: Exception) {
         null
     }
+
     if (direct != null) return direct
 
     if (file.extension.equals("ico", ignoreCase = true)) {
@@ -432,15 +522,18 @@ private fun decodeImageFile(file: File): BufferedImage? {
             null
         }
     }
+
     return null
 }
 
 private fun decodeIcoEntry(bytes: ByteArray): BufferedImage? {
     if (bytes.size < 22) return null
+
     val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
     val reserved = buf.short.toInt()
     val type = buf.short.toInt()
     val count = buf.short.toInt() and 0xFFFF
+
     if (reserved != 0 || type != 1 || count <= 0) return null
 
     var bestImage: BufferedImage? = null
@@ -449,6 +542,7 @@ private fun decodeIcoEntry(bytes: ByteArray): BufferedImage? {
     for (i in 0 until count) {
         val entryOffset = 6 + i * 16
         if (entryOffset + 16 > bytes.size) break
+
         val rawW = bytes[entryOffset].toInt() and 0xFF
         val rawH = bytes[entryOffset + 1].toInt() and 0xFF
         val bpp = buf.getShort(entryOffset + 6).toInt() and 0xFFFF
@@ -456,9 +550,11 @@ private fun decodeIcoEntry(bytes: ByteArray): BufferedImage? {
         val h = if (rawH == 0) 256 else rawH
         val size = buf.getInt(entryOffset + 8)
         val offset = buf.getInt(entryOffset + 12)
+
         if (size <= 0 || offset < 0 || offset + size > bytes.size) continue
 
         val entryBytes = bytes.copyOfRange(offset, offset + size)
+
         val decoded = try {
             ImageIO.read(ByteArrayInputStream(entryBytes))
         } catch (_: Exception) {
@@ -466,11 +562,13 @@ private fun decodeIcoEntry(bytes: ByteArray): BufferedImage? {
         } ?: continue
 
         val score = w.toLong() * h.toLong() * 1000L + bpp
+
         if (score > bestScore) {
             bestScore = score
             bestImage = decoded
         }
     }
+
     return bestImage
 }
 
@@ -499,6 +597,7 @@ private fun QuestionCircleIcon(
             color = tint,
             style = Stroke(width = size.minDimension * 0.09f)
         )
+
         drawArc(
             color = tint,
             startAngle = -150f,
@@ -508,12 +607,14 @@ private fun QuestionCircleIcon(
             size = Size(size.width * 0.32f, size.height * 0.30f),
             style = Stroke(width = size.minDimension * 0.09f)
         )
+
         drawLine(
             color = tint,
             start = Offset(size.width * 0.5f, size.height * 0.55f),
             end = Offset(size.width * 0.5f, size.height * 0.64f),
             strokeWidth = size.minDimension * 0.09f
         )
+
         drawCircle(
             color = tint,
             radius = size.minDimension * 0.055f,
@@ -523,15 +624,24 @@ private fun QuestionCircleIcon(
 }
 
 @Composable
-private fun TrafficItem(label: String, value: String, modifier: Modifier = Modifier) {
+private fun TrafficItem(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
     Column(modifier = modifier) {
         Text(
             text = label,
             color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.bodySmall
         )
+
         Spacer(Modifier.height(2.dp))
-        Text(text = value, style = MaterialTheme.typography.bodyLarge)
+
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyLarge
+        )
     }
 }
 
@@ -541,8 +651,16 @@ private fun StatLine(label: String, value: String) {
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
-        Text(value, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            label,
+            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.bodyMedium
+        )
+
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium
+        )
     }
 }
 
@@ -550,7 +668,8 @@ private fun StatLine(label: String, value: String) {
 private fun OverviewSwitchCard(
     title: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -564,8 +683,17 @@ private fun OverviewSwitchCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = Color(0xFF26364A))
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = Color(0xFF26364A)
+            )
+
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                enabled = enabled
+            )
         }
     }
 }

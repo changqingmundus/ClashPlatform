@@ -160,9 +160,81 @@ fun main() = application {
         undecorated = true,
         transparent = true
     ) {
-        // ✅ 正确：把状态和协程作用域放在 Window 的直接子作用域中
-        val mihomoController = remember { WindowsMihomoController() }
+        val mihomoController = remember {
+            WindowsMihomoController()
+        }
+
         val coroutineScope = rememberCoroutineScope()
+
+        App(
+            onSystemProxyToggle = { targetEnabled, onDone ->
+                coroutineScope.launch {
+
+                    if (targetEnabled) {
+                        // 1. 启动 Mihomo
+                        val startResult = mihomoController.startCore()
+
+                        if (startResult.isFailure) {
+                            onDone(
+                                false,
+                                startResult.exceptionOrNull()?.message
+                                    ?: "Mihomo 启动失败"
+                            )
+                            return@launch
+                        }
+
+                        // 2. 设置 Windows 系统代理
+                        val proxyResult =
+                            mihomoController.setSystemProxy(true)
+
+                        if (proxyResult.isFailure) {
+                            // 设置代理失败，回收刚启动的内核
+                            mihomoController.stopCore()
+
+                            onDone(
+                                false,
+                                "Mihomo 已启动，但系统代理设置失败：${
+                                    proxyResult.exceptionOrNull()?.message
+                                }"
+                            )
+                            return@launch
+                        }
+
+                        onDone(true, "Mihomo 已启动，系统代理已开启")
+
+                    } else {
+                        // 1. 先关闭 Windows 系统代理
+                        val proxyResult =
+                            mihomoController.setSystemProxy(false)
+
+                        if (proxyResult.isFailure) {
+                            onDone(
+                                false,
+                                "关闭系统代理失败：${
+                                    proxyResult.exceptionOrNull()?.message
+                                }"
+                            )
+                            return@launch
+                        }
+
+                        // 2. 再停止 Mihomo
+                        val stopResult = mihomoController.stopCore()
+
+                        if (stopResult.isFailure) {
+                            onDone(
+                                false,
+                                "系统代理已关闭，但 Mihomo 停止失败：${
+                                    stopResult.exceptionOrNull()?.message
+                                }"
+                            )
+                            return@launch
+                        }
+
+                        onDone(true, "系统代理已关闭")
+                    }
+                }
+            }
+        )
 
         // ✅ 仅用来设置窗口属性
         LaunchedEffect(window) {
@@ -271,21 +343,40 @@ fun main() = application {
                         App(
                             onSystemProxyToggle = { targetEnabled, onDone ->
                                 coroutineScope.launch {
+                                    println("[Proxy] Toggle requested: $targetEnabled")
+
                                     if (targetEnabled) {
+                                        println("[Proxy] Starting Mihomo core...")
+
                                         val r1 = mihomoController.startCore()
+
+                                        println("[Proxy] startCore result: $r1")
+
                                         if (r1.isFailure) {
-                                            onDone(false, r1.exceptionOrNull()?.message)
+                                            val error = r1.exceptionOrNull()?.stackTraceToString()
+                                            println("[Proxy] Core startup failed:\n$error")
+                                            onDone(false, error)
                                             return@launch
                                         }
+
+                                        println("[Proxy] Mihomo core started successfully")
+
                                         val r2 = mihomoController.setSystemProxy(true)
+
+                                        println("[Proxy] setSystemProxy result: $r2")
+
                                         if (r2.isFailure) {
                                             onDone(false, r2.exceptionOrNull()?.message)
                                             return@launch
                                         }
+
                                         onDone(true, null)
                                     } else {
+                                        println("[Proxy] Disabling system proxy...")
+
                                         mihomoController.setSystemProxy(false)
                                         mihomoController.stopCore()
+
                                         onDone(true, null)
                                     }
                                 }
