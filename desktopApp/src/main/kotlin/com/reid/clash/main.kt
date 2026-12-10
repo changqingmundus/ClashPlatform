@@ -50,6 +50,8 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.reid.clash.core.WindowsMihomoController
+import com.reid.clash.main.pages.ActiveConnectionInfo
+import com.reid.clash.main.pages.ExternalReferenceInfo
 import com.reid.clash.main.pages.PersistentTrafficStats
 import com.reid.clash.main.pages.RealtimeTrafficSpeeds
 import kotlinx.coroutines.delay
@@ -300,7 +302,6 @@ fun main() = application {
 
     val baseIconImage = remember { loadAppBufferedImage() }
 
-    // 仅用于系统任务栏与窗口图标，不再在最左上角标题栏绘制图标
     val taskbarIcons = remember(baseIconImage) {
         baseIconImage?.let { base ->
             listOf(16, 24, 32, 48, 64, 128, 256).map { size ->
@@ -332,13 +333,18 @@ fun main() = application {
 
         var activeMode by remember { mutableStateOf("规则") }
         var proxyOrTrafficActive by remember { mutableStateOf(false) }
+        
         var speeds by remember { mutableStateOf(RealtimeTrafficSpeeds()) }
         var incomingDeltaStats by remember { mutableStateOf<PersistentTrafficStats?>(null) }
+        var activeConnectionsList by remember { mutableStateOf<List<ActiveConnectionInfo>>(emptyList()) }
+        var externalRefsList by remember { mutableStateOf<List<ExternalReferenceInfo>>(emptyList()) }
+        var liveConnectionsCount by remember { mutableStateOf(0L) }
 
         DisposableEffect(window, taskbarIcons) {
             window.minimumSize = Dimension(300, 400)
+            // 修复类型推断报错：强制转换为 MutableList<Image>
             if (taskbarIcons.isNotEmpty()) {
-                window.iconImages = taskbarIcons
+                window.iconImages = taskbarIcons.toMutableList()
             }
             onDispose { }
         }
@@ -355,12 +361,18 @@ fun main() = application {
         LaunchedEffect(proxyOrTrafficActive, activeMode) {
             if (!proxyOrTrafficActive) {
                 speeds = RealtimeTrafficSpeeds()
+                activeConnectionsList = emptyList()
+                externalRefsList = emptyList()
+                liveConnectionsCount = 0L
                 return@LaunchedEffect
             }
             while (true) {
                 val sample = mihomoController.sampleRealTraffic(activeMode)
                 speeds = sample.speeds
                 incomingDeltaStats = sample.deltaStats
+                activeConnectionsList = sample.activeConnectionsList
+                externalRefsList = sample.externalRefsList
+                liveConnectionsCount = sample.activeConnections
                 delay(1000L)
             }
         }
@@ -376,7 +388,6 @@ fun main() = application {
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
 
-                // 自定义标题栏（最左上角已移除图标）
                 WindowDraggableArea {
                     BoxWithConstraints(
                         modifier = Modifier
@@ -441,24 +452,16 @@ fun main() = application {
                     App(
                         onSystemProxyToggle = { targetEnabled, onDone ->
                             coroutineScope.launch {
-                                println("[Proxy] Toggle requested: $targetEnabled")
-
                                 if (targetEnabled) {
-                                    println("[Proxy] Starting Mihomo core...")
                                     val r1 = mihomoController.startCore()
-                                    println("[Proxy] startCore result: $r1")
-
                                     if (r1.isFailure) {
-                                        val error = r1.exceptionOrNull()?.message ?: "Mihomo 启动失败"
                                         proxyOrTrafficActive = mihomoController.isRunning()
-                                        onDone(false, error, null)
+                                        onDone(false, r1.exceptionOrNull()?.message ?: "Mihomo 启动失败", null)
                                         return@launch
                                     }
 
                                     val listenAddr = mihomoController.resolveListenAddress()
                                     val r2 = mihomoController.setSystemProxy(true, listenAddr)
-                                    println("[Proxy] setSystemProxy result: $r2")
-
                                     if (r2.isFailure) {
                                         mihomoController.stopCore()
                                         proxyOrTrafficActive = false
@@ -469,7 +472,6 @@ fun main() = application {
                                     proxyOrTrafficActive = true
                                     onDone(true, null, r2.getOrNull() ?: listenAddr)
                                 } else {
-                                    println("[Proxy] Disabling system proxy...")
                                     mihomoController.setSystemProxy(false)
                                     mihomoController.stopCore()
                                     proxyOrTrafficActive = false
@@ -487,9 +489,7 @@ fun main() = application {
                         onTunToggle = { enabled, onDone ->
                             coroutineScope.launch {
                                 val res = mihomoController.setTunEnabled(enabled)
-                                if (enabled && mihomoController.isRunning()) {
-                                    proxyOrTrafficActive = true
-                                }
+                                if (enabled && mihomoController.isRunning()) proxyOrTrafficActive = true
                                 onDone(res.isSuccess, res.getOrNull() ?: res.exceptionOrNull()?.message)
                             }
                         },
@@ -519,7 +519,10 @@ fun main() = application {
                             println("[Overview] Persistent traffic stats cleared")
                         },
                         speeds = speeds,
-                        incomingDeltaStats = incomingDeltaStats
+                        incomingDeltaStats = incomingDeltaStats,
+                        activeConnectionsList = activeConnectionsList,
+                        externalRefsList = externalRefsList,
+                        liveConnectionsCount = liveConnectionsCount
                     )
                 }
             }

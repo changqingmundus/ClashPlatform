@@ -20,15 +20,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,11 +42,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
@@ -56,7 +63,28 @@ import javax.imageio.ImageIO
 import kotlin.math.roundToInt
 
 /**
- * 永久累计流量与连接统计状态（仅在手动点击“清除统计信息”或卸载重装清除数据目录时归零）
+ * 当前活跃连接明细（域名/目标地址、进程名、代理链路与流量）
+ */
+data class ActiveConnectionInfo(
+    val id: String,
+    val hostOrTarget: String,
+    val processName: String = "",
+    val chainSummary: String = "",
+    val uploadBytes: Long = 0L,
+    val downloadBytes: Long = 0L
+)
+
+/**
+ * 外部引用条目（rule-providers / proxy-providers / Geo 数据库等）
+ */
+data class ExternalReferenceInfo(
+    val name: String,
+    val type: String = "Provider",
+    val detail: String = ""
+)
+
+/**
+ * 永久累计流量与转发连接统计状态（仅在手动点击“清除统计信息”或卸载重装清除数据目录时归零）
  */
 data class PersistentTrafficStats(
     val connectedCount: Long = 0L,
@@ -67,14 +95,12 @@ data class PersistentTrafficStats(
     val proxyDownloadBytes: Long = 0L
 ) {
     fun plusDelta(
-        deltaConnected: Long = 0L,
         deltaForwarded: Long = 0L,
         deltaDirectUpload: Long = 0L,
         deltaDirectDownload: Long = 0L,
         deltaProxyUpload: Long = 0L,
         deltaProxyDownload: Long = 0L
     ): PersistentTrafficStats = copy(
-        connectedCount = (connectedCount + deltaConnected).coerceAtLeast(0L),
         forwardedCount = (forwardedCount + deltaForwarded).coerceAtLeast(0L),
         directUploadBytes = (directUploadBytes + deltaDirectUpload).coerceAtLeast(0L),
         directDownloadBytes = (directDownloadBytes + deltaDirectDownload).coerceAtLeast(0L),
@@ -112,7 +138,7 @@ private object PersistentStatsStore {
             val props = Properties()
             statsFile.inputStream().use { props.load(it) }
             PersistentTrafficStats(
-                connectedCount = props.getProperty("connectedCount", "0").toLongOrNull() ?: 0L,
+                connectedCount = 0L,
                 forwardedCount = props.getProperty("forwardedCount", "0").toLongOrNull() ?: 0L,
                 directUploadBytes = props.getProperty("directUploadBytes", "0").toLongOrNull() ?: 0L,
                 directDownloadBytes = props.getProperty("directDownloadBytes", "0").toLongOrNull() ?: 0L,
@@ -127,7 +153,6 @@ private object PersistentStatsStore {
     fun save(stats: PersistentTrafficStats) {
         try {
             val props = Properties().apply {
-                setProperty("connectedCount", stats.connectedCount.toString())
                 setProperty("forwardedCount", stats.forwardedCount.toString())
                 setProperty("directUploadBytes", stats.directUploadBytes.toString())
                 setProperty("directDownloadBytes", stats.directDownloadBytes.toString())
@@ -157,6 +182,15 @@ private fun formatByteSize(bytes: Long): String {
     return String.format("%.2f GiB", gib)
 }
 
+private fun formatSpeedSize(bytesPerSec: Long): String {
+    return "${formatByteSize(bytesPerSec)}/s"
+}
+
+private fun isDirectChain(chainSummary: String): Boolean {
+    val upper = chainSummary.uppercase()
+    return upper.contains("DIRECT") || chainSummary.contains("直连")
+}
+
 @Composable
 fun OverviewPage(
     onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?, listenAddress: String?) -> Unit) -> Unit)? = null,
@@ -168,11 +202,11 @@ fun OverviewPage(
     onManageExternalRefs: (() -> Unit)? = null,
     onClearStats: (() -> Unit)? = null,
     speeds: RealtimeTrafficSpeeds = RealtimeTrafficSpeeds(),
-    /**
-     * 外部推送的“本次新增增量”（非首次加载时累加进永久统计并自动持久化）
-     */
     incomingDeltaStats: PersistentTrafficStats? = null,
-    activeProfileName: String? = null
+    activeConnectionsList: List<ActiveConnectionInfo> = emptyList(),
+    externalRefsList: List<ExternalReferenceInfo> = emptyList(),
+    activeProfileName: String? = null,
+    liveConnectionsCount: Long = 0L // 接收外部的当前实时连接数
 ) {
     var selectedMode by remember { mutableStateOf("规则") }
     var systemProxy by remember { mutableStateOf(false) }
@@ -182,22 +216,44 @@ fun OverviewPage(
     var httpSocksEnabled by remember { mutableStateOf(false) }
     var externalCtrlEnabled by remember { mutableStateOf(false) }
 
-    var modeLoading by remember { mutableStateOf(false) }
     var proxyLoading by remember { mutableStateOf(false) }
     var tunLoading by remember { mutableStateOf(false) }
     var dnsLoading by remember { mutableStateOf(false) }
     var httpSocksLoading by remember { mutableStateOf(false) }
     var externalCtrlLoading by remember { mutableStateOf(false) }
 
-    var statusTip by remember { mutableStateOf<String?>(null) }
+    var showExternalRefsDialog by remember { mutableStateOf(false) }
 
-    // 永久累计统计：启动时直接从本地持久化文件读取，除非点击“清除统计信息”否则永不清零
+    // 永久累计统计：启动时直接从本地持久化文件读取
     var totalStats by remember { mutableStateOf(PersistentStatsStore.load()) }
+
+    // 按连接 ID 追踪上一次采样字节数
+    val connBytesSnapshot = remember { mutableStateMapOf<String, Pair<Long, Long>>() }
+    var lastSampleTimeMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var computedSpeeds by remember { mutableStateOf(speeds) }
+
+    // --- 统一计算当前的连接状态 ---
+    val isKernelRunning = systemProxy || tunEnabled || dnsEnabled || httpSocksEnabled || externalCtrlEnabled
+    val liveConnectedCount: Long = when {
+        !isKernelRunning && activeConnectionsList.isEmpty() && liveConnectionsCount == 0L -> 0L
+        activeConnectionsList.isNotEmpty() -> activeConnectionsList.size.toLong()
+        else -> liveConnectionsCount.coerceAtLeast(0L)
+    }
+
+    LaunchedEffect(speeds) {
+        if (
+            speeds.directUploadSpeed != "0 Bytes/s" ||
+            speeds.directDownloadSpeed != "0 Bytes/s" ||
+            speeds.proxyUploadSpeed != "0 Bytes/s" ||
+            speeds.proxyDownloadSpeed != "0 Bytes/s"
+        ) {
+            computedSpeeds = speeds
+        }
+    }
 
     LaunchedEffect(incomingDeltaStats) {
         val delta = incomingDeltaStats ?: return@LaunchedEffect
         val updated = totalStats.plusDelta(
-            deltaConnected = delta.connectedCount,
             deltaForwarded = delta.forwardedCount,
             deltaDirectUpload = delta.directUploadBytes,
             deltaDirectDownload = delta.directDownloadBytes,
@@ -206,6 +262,95 @@ fun OverviewPage(
         )
         totalStats = updated
         PersistentStatsStore.save(updated)
+    }
+
+    LaunchedEffect(activeConnectionsList) {
+        val now = System.currentTimeMillis()
+        val elapsedSec = ((now - lastSampleTimeMs).coerceAtLeast(250L)) / 1000.0
+        lastSampleTimeMs = now
+
+        if (activeConnectionsList.isEmpty()) {
+            connBytesSnapshot.clear()
+            computedSpeeds = RealtimeTrafficSpeeds()
+            return@LaunchedEffect
+        }
+
+        var dDirectUp = 0L
+        var dDirectDown = 0L
+        var dProxyUp = 0L
+        var dProxyDown = 0L
+        var newConnCount = 0L
+
+        val activeIds = HashSet<String>(activeConnectionsList.size)
+        for (conn in activeConnectionsList) {
+            activeIds.add(conn.id)
+            val prev = connBytesSnapshot[conn.id]
+            val deltaUp: Long
+            val deltaDown: Long
+            if (prev == null) {
+                newConnCount += 1L
+                deltaUp = conn.uploadBytes.coerceAtLeast(0L)
+                deltaDown = conn.downloadBytes.coerceAtLeast(0L)
+            } else {
+                deltaUp = (conn.uploadBytes - prev.first).coerceAtLeast(0L)
+                deltaDown = (conn.downloadBytes - prev.second).coerceAtLeast(0L)
+            }
+            connBytesSnapshot[conn.id] = conn.uploadBytes to conn.downloadBytes
+
+            if (isDirectChain(conn.chainSummary)) {
+                dDirectUp += deltaUp
+                dDirectDown += deltaDown
+            } else {
+                dProxyUp += deltaUp
+                dProxyDown += deltaDown
+            }
+        }
+
+        val iterator = connBytesSnapshot.keys.iterator()
+        while (iterator.hasNext()) {
+            if (!activeIds.contains(iterator.next())) {
+                iterator.remove()
+            }
+        }
+
+        val hasExternalByteDelta = (incomingDeltaStats?.directUploadBytes ?: 0L) > 0L ||
+                (incomingDeltaStats?.directDownloadBytes ?: 0L) > 0L ||
+                (incomingDeltaStats?.proxyUploadBytes ?: 0L) > 0L ||
+                (incomingDeltaStats?.proxyDownloadBytes ?: 0L) > 0L
+
+        val hasExternalForwardedDelta = (incomingDeltaStats?.forwardedCount ?: 0L) > 0L
+
+        val addForwarded = if (hasExternalForwardedDelta) 0L else newConnCount
+        val addDirectUp = if (hasExternalByteDelta) 0L else dDirectUp
+        val addDirectDown = if (hasExternalByteDelta) 0L else dDirectDown
+        val addProxyUp = if (hasExternalByteDelta) 0L else dProxyUp
+        val addProxyDown = if (hasExternalByteDelta) 0L else dProxyDown
+
+        if (addForwarded > 0L || addDirectUp > 0L || addDirectDown > 0L || addProxyUp > 0L || addProxyDown > 0L) {
+            val updated = totalStats.plusDelta(
+                deltaForwarded = addForwarded,
+                deltaDirectUpload = addDirectUp,
+                deltaDirectDownload = addDirectDown,
+                deltaProxyUpload = addProxyUp,
+                deltaProxyDownload = addProxyDown
+            )
+            totalStats = updated
+            PersistentStatsStore.save(updated)
+        }
+
+        val hasExternalSpeed = speeds.directUploadSpeed != "0 Bytes/s" ||
+                speeds.directDownloadSpeed != "0 Bytes/s" ||
+                speeds.proxyUploadSpeed != "0 Bytes/s" ||
+                speeds.proxyDownloadSpeed != "0 Bytes/s"
+
+        if (!hasExternalSpeed) {
+            computedSpeeds = RealtimeTrafficSpeeds(
+                directUploadSpeed = formatSpeedSize((dDirectUp / elapsedSec).toLong()),
+                directDownloadSpeed = formatSpeedSize((dDirectDown / elapsedSec).toLong()),
+                proxyUploadSpeed = formatSpeedSize((dProxyUp / elapsedSec).toLong()),
+                proxyDownloadSpeed = formatSpeedSize((dProxyDown / elapsedSec).toLong())
+            )
+        }
     }
 
     val density = LocalDensity.current
@@ -229,51 +374,33 @@ fun OverviewPage(
     val modes = listOf("直连", "全局", "规则", "脚本")
 
     val handleModeSelect: (String) -> Unit = { targetMode ->
-        if (!modeLoading && targetMode != selectedMode) {
-            if (onModeChange == null) {
-                selectedMode = targetMode
-            } else {
-                modeLoading = true
-                onModeChange(targetMode) { success, msg ->
-                    if (success) {
-                        selectedMode = targetMode
-                    }
-                    modeLoading = false
-                    if (!msg.isNullOrBlank()) {
-                        statusTip = msg
-                    }
-                }
-            }
+        if (targetMode != selectedMode) {
+            selectedMode = targetMode
+            onModeChange?.invoke(targetMode) { _, _ -> }
         }
     }
 
     val handleSystemProxyChange: (Boolean) -> Unit = { targetEnabled ->
         if (!proxyLoading) {
             if (onSystemProxyToggle == null) {
-                statusTip = "系统代理功能尚未连接"
+                systemProxy = targetEnabled
+                if (!targetEnabled) {
+                    systemProxyListenAddress = null
+                    connBytesSnapshot.clear()
+                    computedSpeeds = RealtimeTrafficSpeeds()
+                }
             } else {
                 proxyLoading = true
-                statusTip = if (targetEnabled) {
-                    "正在启动 Mihomo..."
-                } else {
-                    "正在关闭系统代理..."
-                }
-
-                onSystemProxyToggle(targetEnabled) { success, msg, listenAddr ->
+                onSystemProxyToggle(targetEnabled) { success, _, listenAddr ->
                     if (success) {
                         systemProxy = targetEnabled
                         systemProxyListenAddress = if (targetEnabled) listenAddr else null
+                        if (!targetEnabled) {
+                            connBytesSnapshot.clear()
+                            computedSpeeds = RealtimeTrafficSpeeds()
+                        }
                     }
                     proxyLoading = false
-                    statusTip = msg ?: if (success) {
-                        if (targetEnabled) {
-                            "Mihomo 已启动，系统代理已开启"
-                        } else {
-                            "系统代理已关闭"
-                        }
-                    } else {
-                        "操作失败"
-                    }
                 }
             }
         }
@@ -285,10 +412,9 @@ fun OverviewPage(
                 tunEnabled = targetEnabled
             } else {
                 tunLoading = true
-                onTunToggle(targetEnabled) { success, msg ->
+                onTunToggle(targetEnabled) { success, _ ->
                     if (success) tunEnabled = targetEnabled
                     tunLoading = false
-                    if (!msg.isNullOrBlank()) statusTip = msg
                 }
             }
         }
@@ -300,10 +426,9 @@ fun OverviewPage(
                 dnsEnabled = targetEnabled
             } else {
                 dnsLoading = true
-                onDnsToggle(targetEnabled) { success, msg ->
+                onDnsToggle(targetEnabled) { success, _ ->
                     if (success) dnsEnabled = targetEnabled
                     dnsLoading = false
-                    if (!msg.isNullOrBlank()) statusTip = msg
                 }
             }
         }
@@ -315,10 +440,9 @@ fun OverviewPage(
                 httpSocksEnabled = targetEnabled
             } else {
                 httpSocksLoading = true
-                onHttpSocksToggle(targetEnabled) { success, msg ->
+                onHttpSocksToggle(targetEnabled) { success, _ ->
                     if (success) httpSocksEnabled = targetEnabled
                     httpSocksLoading = false
-                    if (!msg.isNullOrBlank()) statusTip = msg
                 }
             }
         }
@@ -330,10 +454,9 @@ fun OverviewPage(
                 externalCtrlEnabled = targetEnabled
             } else {
                 externalCtrlLoading = true
-                onExternalCtrlToggle(targetEnabled) { success, msg ->
+                onExternalCtrlToggle(targetEnabled) { success, _ ->
                     if (success) externalCtrlEnabled = targetEnabled
                     externalCtrlLoading = false
-                    if (!msg.isNullOrBlank()) statusTip = msg
                 }
             }
         }
@@ -342,7 +465,11 @@ fun OverviewPage(
     val handleClearStats: () -> Unit = {
         totalStats = PersistentStatsStore.clear()
         onClearStats?.invoke()
-        statusTip = "已清除累计统计信息"
+    }
+
+    val handleManageRefsClick: () -> Unit = {
+        onManageExternalRefs?.invoke()
+        showExternalRefsDialog = true
     }
 
     BoxWithConstraints(
@@ -372,10 +499,12 @@ fun OverviewPage(
                     LeftOverviewColumn(
                         logoBitmap = resolvedLogoBitmap,
                         questionBitmap = resolvedQuestionBitmap,
-                        speeds = speeds,
+                        isKernelRunning = isKernelRunning,
+                        speeds = computedSpeeds,
+                        liveConnectedCount = liveConnectedCount,
                         totalStats = totalStats,
                         activeProfileName = activeProfileName,
-                        onManageExternalRefs = onManageExternalRefs,
+                        onManageExternalRefs = handleManageRefsClick,
                         onClearStats = handleClearStats,
                         modifier = Modifier.weight(1f)
                     )
@@ -383,7 +512,6 @@ fun OverviewPage(
                     RightOverviewColumn(
                         modes = modes,
                         selectedMode = selectedMode,
-                        modeLoading = modeLoading,
                         onSelectMode = handleModeSelect,
                         systemProxy = systemProxy,
                         systemProxyListenAddress = systemProxyListenAddress,
@@ -408,10 +536,12 @@ fun OverviewPage(
                 LeftOverviewColumn(
                     logoBitmap = resolvedLogoBitmap,
                     questionBitmap = resolvedQuestionBitmap,
-                    speeds = speeds,
+                    isKernelRunning = isKernelRunning,
+                    speeds = computedSpeeds,
+                    liveConnectedCount = liveConnectedCount,
                     totalStats = totalStats,
                     activeProfileName = activeProfileName,
-                    onManageExternalRefs = onManageExternalRefs,
+                    onManageExternalRefs = handleManageRefsClick,
                     onClearStats = handleClearStats,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -419,7 +549,6 @@ fun OverviewPage(
                 RightOverviewColumn(
                     modes = modes,
                     selectedMode = selectedMode,
-                    modeLoading = modeLoading,
                     onSelectMode = handleModeSelect,
                     systemProxy = systemProxy,
                     systemProxyListenAddress = systemProxyListenAddress,
@@ -440,29 +569,129 @@ fun OverviewPage(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+        }
+    }
 
-            statusTip?.let { message ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (proxyLoading) {
-                        Color(0xFFD8E5FA)
-                    } else {
-                        Color(0xFFEEF1FA)
-                    },
-                    modifier = Modifier.fillMaxWidth()
+    if (showExternalRefsDialog) {
+        AlertDialog(
+            onDismissRequest = { showExternalRefsDialog = false },
+            containerColor = Color(0xFFF8FAFC),
+            title = {
+                Text(
+                    text = "外部引用与连接详情",
+                    color = Color(0xFF26364A),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = message,
-                        color = Color(0xFF26364A),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(
-                            horizontal = 14.dp,
-                            vertical = 10.dp
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "外部资源引用（Rule / Proxy Providers：${externalRefsList.size}）",
+                            color = Color(0xFF28558D),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
                         )
-                    )
+                        if (externalRefsList.isEmpty()) {
+                            Text(
+                                text = "当前配置未挂载外部规则集或节点订阅引用",
+                                color = Color(0xFF26364A).copy(alpha = 0.72f),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        } else {
+                            externalRefsList.forEach { ref ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color(0xFFD8E5FA),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                        Text(
+                                            text = "${ref.name} [${ref.type}]",
+                                            color = Color(0xFF26364A),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (ref.detail.isNotBlank()) {
+                                            Text(
+                                                text = ref.detail,
+                                                color = Color(0xFF26364A).copy(alpha = 0.78f),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "当前活跃连接与域名/进程（${activeConnectionsList.size}）",
+                            color = Color(0xFF28558D),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (activeConnectionsList.isEmpty()) {
+                            Text(
+                                text = if (isKernelRunning) "暂无活跃连接" else "内核未启动，暂无连接记录",
+                                color = Color(0xFF26364A).copy(alpha = 0.72f),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        } else {
+                            activeConnectionsList.forEach { conn ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color(0xFFEEF1FA),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                        val appLabel =
+                                            if (conn.processName.isNotBlank()) " · ${conn.processName}" else ""
+                                        Text(
+                                            text = "${conn.hostOrTarget}$appLabel",
+                                            color = Color(0xFF26364A),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val chainText =
+                                            if (conn.chainSummary.isNotBlank()) "链路：${conn.chainSummary} | " else ""
+                                        Text(
+                                            text = "${chainText}↑ ${formatByteSize(conn.uploadBytes)}  ↓ ${
+                                                formatByteSize(
+                                                    conn.downloadBytes
+                                                )
+                                            }",
+                                            color = Color(0xFF26364A).copy(alpha = 0.78f),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showExternalRefsDialog = false }) {
+                    Text("关闭", color = Color(0xFF28558D))
                 }
             }
-        }
+        )
     }
 }
 
@@ -470,10 +699,12 @@ fun OverviewPage(
 private fun LeftOverviewColumn(
     logoBitmap: ImageBitmap?,
     questionBitmap: ImageBitmap?,
+    isKernelRunning: Boolean,
     speeds: RealtimeTrafficSpeeds,
+    liveConnectedCount: Long,
     totalStats: PersistentTrafficStats,
     activeProfileName: String?,
-    onManageExternalRefs: (() -> Unit)?,
+    onManageExternalRefs: () -> Unit,
     onClearStats: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -498,7 +729,7 @@ private fun LeftOverviewColumn(
                 )
             } else {
                 FallbackBrandMark(
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = Color(0xFF28558D),
                     modifier = Modifier.size(34.dp)
                 )
             }
@@ -506,7 +737,7 @@ private fun LeftOverviewColumn(
             Text(
                 text = "Clash",
                 style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.primary,
+                color = Color(0xFF28558D),
                 fontWeight = FontWeight.Normal
             )
         }
@@ -521,7 +752,12 @@ private fun LeftOverviewColumn(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                if (questionBitmap != null) {
+                if (isKernelRunning) {
+                    CheckCircleIcon(
+                        tint = Color(0xFF26364A),
+                        modifier = Modifier.size(22.dp)
+                    )
+                } else if (questionBitmap != null) {
                     Image(
                         bitmap = questionBitmap,
                         contentDescription = null,
@@ -531,39 +767,44 @@ private fun LeftOverviewColumn(
                     )
                 } else {
                     QuestionCircleIcon(
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                        tint = Color(0xFF26364A).copy(alpha = 0.8f),
                         modifier = Modifier.size(22.dp)
                     )
                 }
 
                 Column {
                     Text(
-                        text = if (!activeProfileName.isNullOrBlank()) "运行中" else "无配置文件",
+                        text = if (isKernelRunning) "运行中" else "空闲",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF26364A)
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = if (!activeProfileName.isNullOrBlank()) {
-                            "正在使用 $activeProfileName。"
+                        text = if (isKernelRunning) {
+                            if (!activeProfileName.isNullOrBlank()) {
+                                "正在使用 $activeProfileName。"
+                            } else {
+                                "监听器已启用。"
+                            }
                         } else {
-                            "没有激活的配置文件。"
+                            "没有监听器被启用。"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+                        color = Color(0xFF26364A).copy(alpha = 0.75f)
                     )
                 }
             }
         }
 
-        if (activeProfileName.isNullOrBlank()) {
+        if (!isKernelRunning) {
             Surface(
                 shape = RoundedCornerShape(9.dp),
                 color = Color(0xFF566171),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "激活一个配置文件以转发流量。",
+                    text = "激活任何监听器以转发流量。",
                     color = Color.White,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -601,7 +842,7 @@ private fun LeftOverviewColumn(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                StatLine("已连接", totalStats.connectedCount.toString())
+                StatLine("已连接", liveConnectedCount.toString())
                 StatLine("已转发", totalStats.forwardedCount.toString())
                 StatLine("直连上传", formatByteSize(totalStats.directUploadBytes))
                 StatLine("直连下载", formatByteSize(totalStats.directDownloadBytes))
@@ -611,10 +852,11 @@ private fun LeftOverviewColumn(
                 Spacer(Modifier.height(6.dp))
 
                 Button(
-                    onClick = { onManageExternalRefs?.invoke() },
+                    onClick = onManageExternalRefs,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
+                        containerColor = Color(0xFF28558D),
+                        contentColor = Color.White
                     )
                 ) {
                     Text("管理外部引用")
@@ -624,7 +866,8 @@ private fun LeftOverviewColumn(
                     onClick = onClearStats,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
+                        containerColor = Color(0xFF28558D),
+                        contentColor = Color.White
                     )
                 ) {
                     Text("清除统计信息")
@@ -638,7 +881,6 @@ private fun LeftOverviewColumn(
 private fun RightOverviewColumn(
     modes: List<String>,
     selectedMode: String,
-    modeLoading: Boolean,
     onSelectMode: (String) -> Unit,
     systemProxy: Boolean,
     systemProxyListenAddress: String?,
@@ -678,7 +920,6 @@ private fun RightOverviewColumn(
 
                     Surface(
                         onClick = { onSelectMode(mode) },
-                        enabled = !modeLoading,
                         shape = RoundedCornerShape(10.dp),
                         color = if (active) {
                             Color(0xFF28558D)
@@ -905,6 +1146,33 @@ private fun FallbackBrandMark(
 }
 
 @Composable
+private fun CheckCircleIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        drawCircle(
+            color = tint,
+            style = Stroke(width = size.minDimension * 0.09f)
+        )
+        val path = Path().apply {
+            moveTo(size.width * 0.30f, size.height * 0.52f)
+            lineTo(size.width * 0.44f, size.height * 0.66f)
+            lineTo(size.width * 0.72f, size.height * 0.36f)
+        }
+        drawPath(
+            path = path,
+            color = tint,
+            style = Stroke(
+                width = size.minDimension * 0.09f,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+    }
+}
+
+@Composable
 private fun QuestionCircleIcon(
     tint: Color,
     modifier: Modifier = Modifier
@@ -949,7 +1217,7 @@ private fun TrafficItem(
     Column(modifier = modifier) {
         Text(
             text = label,
-            color = MaterialTheme.colorScheme.primary,
+            color = Color(0xFF28558D),
             style = MaterialTheme.typography.bodySmall
         )
 
@@ -970,7 +1238,7 @@ private fun StatLine(label: String, value: String) {
     ) {
         Text(
             label,
-            color = MaterialTheme.colorScheme.primary,
+            color = Color(0xFF28558D),
             style = MaterialTheme.typography.bodyMedium
         )
 
@@ -1023,7 +1291,7 @@ private fun OverviewSwitchCard(
                     Text(
                         text = "监听在",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
+                        color = Color(0xFF28558D)
                     )
                     Text(
                         text = listenAddress,

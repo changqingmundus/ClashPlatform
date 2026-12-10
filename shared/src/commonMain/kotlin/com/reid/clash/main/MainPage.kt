@@ -33,6 +33,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.reid.clash.main.pages.ActiveConnectionInfo
+import com.reid.clash.main.pages.ExternalReferenceInfo
 import com.reid.clash.main.pages.OverviewPage
 import com.reid.clash.main.pages.PersistentTrafficStats
 import com.reid.clash.main.pages.ProfilesPage
@@ -79,7 +81,11 @@ fun MainPage(
     onClearStats: (() -> Unit)? = null,
     speeds: RealtimeTrafficSpeeds = RealtimeTrafficSpeeds(),
     incomingDeltaStats: PersistentTrafficStats? = null,
-    activeProfileName: String? = "config.yaml"
+    activeProfileName: String? = "config.yaml",
+    // 👇 新增的三个参数
+    activeConnectionsList: List<ActiveConnectionInfo> = emptyList(),
+    externalRefsList: List<ExternalReferenceInfo> = emptyList(),
+    liveConnectionsCount: Long = 0L
 ) {
     var selectedDestination by remember { mutableIntStateOf(0) }
     val destinations = MainDestination.entries
@@ -142,7 +148,11 @@ fun MainPage(
                             onClearStats = onClearStats,
                             speeds = speeds,
                             incomingDeltaStats = incomingDeltaStats,
-                            activeProfileName = activeProfileName
+                            activeProfileName = activeProfileName,
+                            // 👇 往下透传
+                            activeConnectionsList = activeConnectionsList,
+                            externalRefsList = externalRefsList,
+                            liveConnectionsCount = liveConnectionsCount
                         )
                     }
                 }
@@ -161,7 +171,11 @@ fun MainPage(
                             onClearStats = onClearStats,
                             speeds = speeds,
                             incomingDeltaStats = incomingDeltaStats,
-                            activeProfileName = activeProfileName
+                            activeProfileName = activeProfileName,
+                            // 👇 往下透传
+                            activeConnectionsList = activeConnectionsList,
+                            externalRefsList = externalRefsList,
+                            liveConnectionsCount = liveConnectionsCount
                         )
                     }
 
@@ -213,7 +227,11 @@ private fun MainPageContent(
     onClearStats: (() -> Unit)?,
     speeds: RealtimeTrafficSpeeds,
     incomingDeltaStats: PersistentTrafficStats?,
-    activeProfileName: String?
+    activeProfileName: String?,
+    // 👇 接收透传参数
+    activeConnectionsList: List<ActiveConnectionInfo>,
+    externalRefsList: List<ExternalReferenceInfo>,
+    liveConnectionsCount: Long
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         when (selectedIndex) {
@@ -228,7 +246,11 @@ private fun MainPageContent(
                 onClearStats = onClearStats,
                 speeds = speeds,
                 incomingDeltaStats = incomingDeltaStats,
-                activeProfileName = activeProfileName
+                activeProfileName = activeProfileName,
+                // 👇 最终传给 OverviewPage
+                activeConnectionsList = activeConnectionsList,
+                externalRefsList = externalRefsList,
+                liveConnectionsCount = liveConnectionsCount
             )
             1 -> ProfilesPage()
             2 -> ProxiesPage()
