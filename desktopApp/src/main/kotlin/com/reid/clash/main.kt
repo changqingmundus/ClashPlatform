@@ -2,7 +2,6 @@ package com.reid.clash
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -28,13 +27,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -48,34 +50,187 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.reid.clash.core.WindowsMihomoController
+import com.reid.clash.main.pages.PersistentTrafficStats
+import com.reid.clash.main.pages.RealtimeTrafficSpeeds
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.awt.Dimension
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import javax.imageio.ImageIO
 
 /**
- * 加载窗口图标
+ * 优先加载高清 PNG 应用图标（兼容连字符与下划线命名，未找到 PNG 时回退 .ico 最高清图层）
  */
-private fun loadLogoPainter(): BitmapPainter? {
-    val candidates = listOf(
-        File("clash-multiplatform.png"),
-        File("clash-multiplatform.ico")
-    )
-    for (file in candidates) {
-        if (!file.exists()) continue
-        try {
-            val image = ImageIO.read(file) ?: continue
-            return BitmapPainter(image.toComposeImageBitmap())
-        } catch (_: Exception) {
-            // 尝试下一个文件
+private fun loadAppBufferedImage(): BufferedImage? {
+    val baseNames = listOf("clash-multiplatform", "clash_multiplatform", "clash", "app", "icon", "logo")
+    val pngNames = baseNames.flatMap { name ->
+        listOf(
+            "${name.replace('_', '-')}.png",
+            "${name.replace('-', '_')}.png",
+            "$name.png"
+        )
+    }.distinct()
+    val icoNames = baseNames.flatMap { name ->
+        listOf(
+            "${name.replace('_', '-')}.ico",
+            "${name.replace('-', '_')}.ico",
+            "$name.ico"
+        )
+    }.distinct()
+
+    for (fileName in pngNames) {
+        val stream = Thread.currentThread().contextClassLoader?.getResourceAsStream(fileName)
+        if (stream != null) {
+            try {
+                val image = stream.use { ImageIO.read(it) }
+                if (image != null) return image
+            } catch (_: Exception) {
+            }
         }
     }
+
+    val searchDirs = listOf(
+        File("shared/src/commonMain/composeResources/drawable"),
+        File("../shared/src/commonMain/composeResources/drawable"),
+        File("../../shared/src/commonMain/composeResources/drawable"),
+        File("composeApp/src/commonMain/composeResources/drawable"),
+        File("desktopApp/src/main/resources"),
+        File("src/main/resources"),
+        File("."),
+        File(".."),
+        File("../..")
+    )
+
+    for (dir in searchDirs) {
+        if (!dir.exists() || !dir.isDirectory) continue
+        for (fileName in pngNames) {
+            val file = File(dir, fileName)
+            if (!file.exists() || !file.isFile) continue
+            try {
+                val image = ImageIO.read(file)
+                if (image != null) return image
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    for (fileName in icoNames) {
+        val stream = Thread.currentThread().contextClassLoader?.getResourceAsStream(fileName)
+        if (stream != null) {
+            try {
+                val image = stream.use { decodeIcoEntry(it.readBytes()) }
+                if (image != null) return image
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    for (dir in searchDirs) {
+        if (!dir.exists() || !dir.isDirectory) continue
+        for (fileName in icoNames) {
+            val file = File(dir, fileName)
+            if (!file.exists() || !file.isFile) continue
+            try {
+                val image = ImageIO.read(file) ?: decodeIcoEntry(file.readBytes())
+                if (image != null) return image
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     return null
 }
 
+private fun decodeIcoEntry(bytes: ByteArray): BufferedImage? {
+    if (bytes.size < 22) return null
+
+    val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    val reserved = buf.short.toInt()
+    val type = buf.short.toInt()
+    val count = buf.short.toInt() and 0xFFFF
+
+    if (reserved != 0 || type != 1 || count <= 0) return null
+
+    var bestImage: BufferedImage? = null
+    var bestScore = -1L
+
+    for (i in 0 until count) {
+        val entryOffset = 6 + i * 16
+        if (entryOffset + 16 > bytes.size) break
+
+        val rawW = bytes[entryOffset].toInt() and 0xFF
+        val rawH = bytes[entryOffset + 1].toInt() and 0xFF
+        val bpp = buf.getShort(entryOffset + 6).toInt() and 0xFFFF
+        val w = if (rawW == 0) 256 else rawW
+        val h = if (rawH == 0) 256 else rawH
+        val size = buf.getInt(entryOffset + 8)
+        val offset = buf.getInt(entryOffset + 12)
+
+        if (size <= 0 || offset < 0 || offset + size > bytes.size) continue
+
+        val entryBytes = bytes.copyOfRange(offset, offset + size)
+        val decoded = try {
+            ImageIO.read(ByteArrayInputStream(entryBytes))
+        } catch (_: Exception) {
+            null
+        } ?: continue
+
+        val score = w.toLong() * h.toLong() * 1000L + bpp
+        if (score > bestScore) {
+            bestScore = score
+            bestImage = decoded
+        }
+    }
+
+    return bestImage
+}
+
 /**
- * 自定义标题栏按钮
+ * 阶梯式双三次平滑缩放，避免高分辨率大图直接缩小时产生锯齿
  */
+private fun scaleImageSmooth(src: BufferedImage, targetSize: Int): BufferedImage {
+    var current = BufferedImage(src.width, src.height, BufferedImage.TYPE_INT_ARGB).apply {
+        val g0 = createGraphics()
+        g0.drawImage(src, 0, 0, null)
+        g0.dispose()
+    }
+    var w = current.width
+    var h = current.height
+
+    while (w / 2 >= targetSize && h / 2 >= targetSize) {
+        w /= 2
+        h /= 2
+        val step = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
+        val g = step.createGraphics()
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        g.setRenderingHint(RenderingHints.KEY_ALPHA_INTERPOLATION, RenderingHints.VALUE_ALPHA_INTERPOLATION_QUALITY)
+        g.drawImage(current, 0, 0, w, h, null)
+        g.dispose()
+        current = step
+    }
+
+    if (w == targetSize && h == targetSize) {
+        return current
+    }
+
+    val dst = BufferedImage(targetSize, targetSize, BufferedImage.TYPE_INT_ARGB)
+    val g2 = dst.createGraphics()
+    g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+    g2.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+    g2.setRenderingHint(RenderingHints.KEY_ALPHA_INTERPOLATION, RenderingHints.VALUE_ALPHA_INTERPOLATION_QUALITY)
+    g2.drawImage(current, 0, 0, targetSize, targetSize, null)
+    g2.dispose()
+    return dst
+}
+
 @Composable
 private fun TitleBarButton(
     onClick: () -> Unit,
@@ -103,9 +258,6 @@ private fun TitleBarButton(
     }
 }
 
-/**
- * 自绘最小化图标
- */
 @Composable
 private fun MinimizeIcon(color: Color = Color(0xFF1E293B)) {
     Canvas(modifier = Modifier.size(18.dp)) {
@@ -120,9 +272,6 @@ private fun MinimizeIcon(color: Color = Color(0xFF1E293B)) {
     }
 }
 
-/**
- * 自绘关闭 X 图标
- */
 @Composable
 private fun CloseIcon(color: Color = Color(0xFF1E293B)) {
     Canvas(modifier = Modifier.size(20.dp)) {
@@ -141,107 +290,59 @@ private fun CloseIcon(color: Color = Color(0xFF1E293B)) {
 }
 
 fun main() = application {
-    val shadowSpace = 4.dp
     val contentWidth = 800.dp
     val contentHeight = 600.dp
 
     val windowState = rememberWindowState(
-        width = contentWidth + shadowSpace * 2,
-        height = contentHeight + shadowSpace * 2
+        width = contentWidth,
+        height = contentHeight
     )
 
-    val windowIcon = remember { loadLogoPainter() }
+    val baseIconImage = remember { loadAppBufferedImage() }
+
+    // 仅用于系统任务栏与窗口图标，不再在最左上角标题栏绘制图标
+    val taskbarIcons = remember(baseIconImage) {
+        baseIconImage?.let { base ->
+            listOf(16, 24, 32, 48, 64, 128, 256).map { size ->
+                scaleImageSmooth(base, size)
+            }
+        }.orEmpty()
+    }
+
+    val taskbarWindowPainter = remember(baseIconImage) {
+        baseIconImage?.let {
+            BitmapPainter(
+                image = scaleImageSmooth(it, 64).toComposeImageBitmap(),
+                filterQuality = FilterQuality.High
+            )
+        }
+    }
 
     Window(
         onCloseRequest = ::exitApplication,
         state = windowState,
         title = "ClashPlatform",
-        icon = windowIcon,
+        icon = taskbarWindowPainter,
         undecorated = true,
         transparent = true
     ) {
-        val mihomoController = remember {
-            WindowsMihomoController()
-        }
-
+        val mihomoController = remember { WindowsMihomoController() }
         val coroutineScope = rememberCoroutineScope()
+        val windowShape = RoundedCornerShape(10.dp)
 
-        App(
-            onSystemProxyToggle = { targetEnabled, onDone ->
-                coroutineScope.launch {
+        var activeMode by remember { mutableStateOf("规则") }
+        var proxyOrTrafficActive by remember { mutableStateOf(false) }
+        var speeds by remember { mutableStateOf(RealtimeTrafficSpeeds()) }
+        var incomingDeltaStats by remember { mutableStateOf<PersistentTrafficStats?>(null) }
 
-                    if (targetEnabled) {
-                        // 1. 启动 Mihomo
-                        val startResult = mihomoController.startCore()
-
-                        if (startResult.isFailure) {
-                            onDone(
-                                false,
-                                startResult.exceptionOrNull()?.message
-                                    ?: "Mihomo 启动失败"
-                            )
-                            return@launch
-                        }
-
-                        // 2. 设置 Windows 系统代理
-                        val proxyResult =
-                            mihomoController.setSystemProxy(true)
-
-                        if (proxyResult.isFailure) {
-                            // 设置代理失败，回收刚启动的内核
-                            mihomoController.stopCore()
-
-                            onDone(
-                                false,
-                                "Mihomo 已启动，但系统代理设置失败：${
-                                    proxyResult.exceptionOrNull()?.message
-                                }"
-                            )
-                            return@launch
-                        }
-
-                        onDone(true, "Mihomo 已启动，系统代理已开启")
-
-                    } else {
-                        // 1. 先关闭 Windows 系统代理
-                        val proxyResult =
-                            mihomoController.setSystemProxy(false)
-
-                        if (proxyResult.isFailure) {
-                            onDone(
-                                false,
-                                "关闭系统代理失败：${
-                                    proxyResult.exceptionOrNull()?.message
-                                }"
-                            )
-                            return@launch
-                        }
-
-                        // 2. 再停止 Mihomo
-                        val stopResult = mihomoController.stopCore()
-
-                        if (stopResult.isFailure) {
-                            onDone(
-                                false,
-                                "系统代理已关闭，但 Mihomo 停止失败：${
-                                    stopResult.exceptionOrNull()?.message
-                                }"
-                            )
-                            return@launch
-                        }
-
-                        onDone(true, "系统代理已关闭")
-                    }
-                }
-            }
-        )
-
-        // ✅ 仅用来设置窗口属性
-        LaunchedEffect(window) {
+        DisposableEffect(window, taskbarIcons) {
             window.minimumSize = Dimension(300, 400)
+            if (taskbarIcons.isNotEmpty()) {
+                window.iconImages = taskbarIcons
+            }
+            onDispose { }
         }
 
-        // ✅ 正确：DisposableEffect 与 LaunchedEffect 平级
         DisposableEffect(Unit) {
             onDispose {
                 coroutineScope.launch {
@@ -251,138 +352,175 @@ fun main() = application {
             }
         }
 
-        Box(
+        LaunchedEffect(proxyOrTrafficActive, activeMode) {
+            if (!proxyOrTrafficActive) {
+                speeds = RealtimeTrafficSpeeds()
+                return@LaunchedEffect
+            }
+            while (true) {
+                val sample = mihomoController.sampleRealTraffic(activeMode)
+                speeds = sample.speeds
+                incomingDeltaStats = sample.deltaStats
+                delay(1000L)
+            }
+        }
+
+        Surface(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(shadowSpace)
+                .clip(windowShape),
+            shape = windowShape,
+            color = MaterialTheme.colorScheme.background,
+            border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+            shadowElevation = 0.dp
         ) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.background,
-                border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
-                shadowElevation = 4.dp
-            ) {
-                Column(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
 
-                    // 自定义标题栏
-                    WindowDraggableArea {
-                        BoxWithConstraints(
+                // 自定义标题栏（最左上角已移除图标）
+                WindowDraggableArea {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .background(Color(0xFFF1F5F9))
+                            .padding(start = 12.dp, end = 8.dp)
+                    ) {
+                        val isCompactTitle = maxWidth < 360.dp
+                        val sideReserve = if (isCompactTitle) 84.dp else 112.dp
+
+                        Text(
+                            text = "ClashPlatform",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = if (isCompactTitle) 13.sp else 14.sp
+                            ),
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF1E293B),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .background(Color(0xFFF1F5F9))
-                                .padding(start = 12.dp, end = 8.dp)
-                        ) {
-                            val isCompactTitle = maxWidth < 360.dp
-                            val sideReserve = if (isCompactTitle) 84.dp else 112.dp
+                                .align(Alignment.Center)
+                                .padding(horizontal = sideReserve)
+                        )
 
-                            // 左侧 Logo（独立对齐）
-                            if (windowIcon != null) {
-                                Image(
-                                    painter = windowIcon,
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .align(Alignment.CenterStart)
-                                        .size(20.dp)
+                        Row(
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            TitleBarButton(
+                                onClick = { windowState.isMinimized = true },
+                                buttonSize = 36
+                            ) { hovered ->
+                                MinimizeIcon(
+                                    color = if (hovered) Color(0xFF0F172A)
+                                    else Color(0xFF1E293B)
                                 )
                             }
 
-                            // 中间标题
-                            Text(
-                                text = "ClashPlatform",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = if (isCompactTitle) 13.sp else 14.sp
-                                ),
-                                fontWeight = FontWeight.Medium,
-                                color = Color(0xFF1E293B),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .padding(horizontal = sideReserve)
-                            )
-
-                            // 右侧窗口控制按钮
-                            Row(
-                                modifier = Modifier.align(Alignment.CenterEnd),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                TitleBarButton(
-                                    onClick = { windowState.isMinimized = true },
-                                    buttonSize = 36
-                                ) { hovered ->
-                                    MinimizeIcon(
-                                        color = if (hovered) Color(0xFF0F172A)
-                                        else Color(0xFF1E293B)
-                                    )
-                                }
-
-                                TitleBarButton(
-                                    onClick = { exitApplication() },
-                                    buttonSize = 40,
-                                    hoverColor = Color(0xFFEF4444)
-                                ) { hovered ->
-                                    CloseIcon(
-                                        color = if (hovered) Color.White
-                                        else Color(0xFF1E293B)
-                                    )
-                                }
+                            TitleBarButton(
+                                onClick = { exitApplication() },
+                                buttonSize = 40,
+                                hoverColor = Color(0xFFEF4444)
+                            ) { hovered ->
+                                CloseIcon(
+                                    color = if (hovered) Color.White
+                                    else Color(0xFF1E293B)
+                                )
                             }
                         }
                     }
+                }
 
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = Color(0xFFE2E8F0)
-                    )
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = Color(0xFFE2E8F0)
+                )
 
-                    Box(modifier = Modifier.weight(1f)) {
-                        App(
-                            onSystemProxyToggle = { targetEnabled, onDone ->
-                                coroutineScope.launch {
-                                    println("[Proxy] Toggle requested: $targetEnabled")
+                Box(modifier = Modifier.weight(1f)) {
+                    App(
+                        onSystemProxyToggle = { targetEnabled, onDone ->
+                            coroutineScope.launch {
+                                println("[Proxy] Toggle requested: $targetEnabled")
 
-                                    if (targetEnabled) {
-                                        println("[Proxy] Starting Mihomo core...")
+                                if (targetEnabled) {
+                                    println("[Proxy] Starting Mihomo core...")
+                                    val r1 = mihomoController.startCore()
+                                    println("[Proxy] startCore result: $r1")
 
-                                        val r1 = mihomoController.startCore()
-
-                                        println("[Proxy] startCore result: $r1")
-
-                                        if (r1.isFailure) {
-                                            val error = r1.exceptionOrNull()?.stackTraceToString()
-                                            println("[Proxy] Core startup failed:\n$error")
-                                            onDone(false, error)
-                                            return@launch
-                                        }
-
-                                        println("[Proxy] Mihomo core started successfully")
-
-                                        val r2 = mihomoController.setSystemProxy(true)
-
-                                        println("[Proxy] setSystemProxy result: $r2")
-
-                                        if (r2.isFailure) {
-                                            onDone(false, r2.exceptionOrNull()?.message)
-                                            return@launch
-                                        }
-
-                                        onDone(true, null)
-                                    } else {
-                                        println("[Proxy] Disabling system proxy...")
-
-                                        mihomoController.setSystemProxy(false)
-                                        mihomoController.stopCore()
-
-                                        onDone(true, null)
+                                    if (r1.isFailure) {
+                                        val error = r1.exceptionOrNull()?.message ?: "Mihomo 启动失败"
+                                        proxyOrTrafficActive = mihomoController.isRunning()
+                                        onDone(false, error, null)
+                                        return@launch
                                     }
+
+                                    val listenAddr = mihomoController.resolveListenAddress()
+                                    val r2 = mihomoController.setSystemProxy(true, listenAddr)
+                                    println("[Proxy] setSystemProxy result: $r2")
+
+                                    if (r2.isFailure) {
+                                        mihomoController.stopCore()
+                                        proxyOrTrafficActive = false
+                                        onDone(false, r2.exceptionOrNull()?.message, null)
+                                        return@launch
+                                    }
+
+                                    proxyOrTrafficActive = true
+                                    onDone(true, null, r2.getOrNull() ?: listenAddr)
+                                } else {
+                                    println("[Proxy] Disabling system proxy...")
+                                    mihomoController.setSystemProxy(false)
+                                    mihomoController.stopCore()
+                                    proxyOrTrafficActive = false
+                                    onDone(true, null, null)
                                 }
                             }
-                        )
-                    }
+                        },
+                        onModeChange = { mode, onDone ->
+                            coroutineScope.launch {
+                                val res = mihomoController.setMode(mode)
+                                activeMode = mode
+                                onDone(res.isSuccess, res.exceptionOrNull()?.message ?: "已切换到 $mode 模式")
+                            }
+                        },
+                        onTunToggle = { enabled, onDone ->
+                            coroutineScope.launch {
+                                val res = mihomoController.setTunEnabled(enabled)
+                                if (enabled && mihomoController.isRunning()) {
+                                    proxyOrTrafficActive = true
+                                }
+                                onDone(res.isSuccess, res.getOrNull() ?: res.exceptionOrNull()?.message)
+                            }
+                        },
+                        onDnsToggle = { enabled, onDone ->
+                            coroutineScope.launch {
+                                val res = mihomoController.setDnsEnabled(enabled)
+                                onDone(res.isSuccess, res.getOrNull() ?: res.exceptionOrNull()?.message)
+                            }
+                        },
+                        onHttpSocksToggle = { enabled, onDone ->
+                            coroutineScope.launch {
+                                val res = mihomoController.setHttpSocksEnabled(enabled)
+                                onDone(res.isSuccess, res.getOrNull() ?: res.exceptionOrNull()?.message)
+                            }
+                        },
+                        onExternalCtrlToggle = { enabled, onDone ->
+                            coroutineScope.launch {
+                                val res = mihomoController.setExternalCtrlEnabled(enabled)
+                                onDone(res.isSuccess, res.getOrNull() ?: res.exceptionOrNull()?.message)
+                            }
+                        },
+                        onManageExternalRefs = {
+                            println("[Overview] Manage external references clicked")
+                        },
+                        onClearStats = {
+                            incomingDeltaStats = null
+                            println("[Overview] Persistent traffic stats cleared")
+                        },
+                        speeds = speeds,
+                        incomingDeltaStats = incomingDeltaStats
+                    )
                 }
             }
         }

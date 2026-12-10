@@ -34,8 +34,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.reid.clash.main.pages.OverviewPage
+import com.reid.clash.main.pages.PersistentTrafficStats
 import com.reid.clash.main.pages.ProfilesPage
 import com.reid.clash.main.pages.ProxiesPage
+import com.reid.clash.main.pages.RealtimeTrafficSpeeds
 import com.reid.clash.main.pages.SettingsPage
 
 private enum class MainDestination(val title: String, val icon: ImageVector) {
@@ -67,7 +69,17 @@ fun ClashTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun MainPage(
-    onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null
+    onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?, listenAddress: String?) -> Unit) -> Unit)? = null,
+    onModeChange: ((mode: String, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null,
+    onTunToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null,
+    onDnsToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null,
+    onHttpSocksToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null,
+    onExternalCtrlToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null,
+    onManageExternalRefs: (() -> Unit)? = null,
+    onClearStats: (() -> Unit)? = null,
+    speeds: RealtimeTrafficSpeeds = RealtimeTrafficSpeeds(),
+    incomingDeltaStats: PersistentTrafficStats? = null,
+    activeProfileName: String? = "config.yaml"
 ) {
     var selectedDestination by remember { mutableIntStateOf(0) }
     val destinations = MainDestination.entries
@@ -120,7 +132,17 @@ fun MainPage(
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         MainPageContent(
                             selectedIndex = selectedDestination,
-                            onSystemProxyToggle = onSystemProxyToggle
+                            onSystemProxyToggle = onSystemProxyToggle,
+                            onModeChange = onModeChange,
+                            onTunToggle = onTunToggle,
+                            onDnsToggle = onDnsToggle,
+                            onHttpSocksToggle = onHttpSocksToggle,
+                            onExternalCtrlToggle = onExternalCtrlToggle,
+                            onManageExternalRefs = onManageExternalRefs,
+                            onClearStats = onClearStats,
+                            speeds = speeds,
+                            incomingDeltaStats = incomingDeltaStats,
+                            activeProfileName = activeProfileName
                         )
                     }
                 }
@@ -129,7 +151,17 @@ fun MainPage(
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         MainPageContent(
                             selectedIndex = selectedDestination,
-                            onSystemProxyToggle = onSystemProxyToggle
+                            onSystemProxyToggle = onSystemProxyToggle,
+                            onModeChange = onModeChange,
+                            onTunToggle = onTunToggle,
+                            onDnsToggle = onDnsToggle,
+                            onHttpSocksToggle = onHttpSocksToggle,
+                            onExternalCtrlToggle = onExternalCtrlToggle,
+                            onManageExternalRefs = onManageExternalRefs,
+                            onClearStats = onClearStats,
+                            speeds = speeds,
+                            incomingDeltaStats = incomingDeltaStats,
+                            activeProfileName = activeProfileName
                         )
                     }
 
@@ -171,11 +203,33 @@ fun MainPage(
 @Composable
 private fun MainPageContent(
     selectedIndex: Int,
-    onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?
+    onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?, listenAddress: String?) -> Unit) -> Unit)?,
+    onModeChange: ((mode: String, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,
+    onTunToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,
+    onDnsToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,
+    onHttpSocksToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,
+    onExternalCtrlToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,
+    onManageExternalRefs: (() -> Unit)?,
+    onClearStats: (() -> Unit)?,
+    speeds: RealtimeTrafficSpeeds,
+    incomingDeltaStats: PersistentTrafficStats?,
+    activeProfileName: String?
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         when (selectedIndex) {
-            0 -> OverviewPage(onSystemProxyToggle = onSystemProxyToggle)
+            0 -> OverviewPage(
+                onSystemProxyToggle = onSystemProxyToggle,
+                onModeChange = onModeChange,
+                onTunToggle = onTunToggle,
+                onDnsToggle = onDnsToggle,
+                onHttpSocksToggle = onHttpSocksToggle,
+                onExternalCtrlToggle = onExternalCtrlToggle,
+                onManageExternalRefs = onManageExternalRefs,
+                onClearStats = onClearStats,
+                speeds = speeds,
+                incomingDeltaStats = incomingDeltaStats,
+                activeProfileName = activeProfileName
+            )
             1 -> ProfilesPage()
             2 -> ProxiesPage()
             3 -> SettingsPage()
