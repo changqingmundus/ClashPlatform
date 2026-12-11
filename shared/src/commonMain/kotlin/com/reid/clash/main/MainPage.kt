@@ -1,5 +1,14 @@
 package com.reid.clash.main
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -28,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,11 +45,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.reid.clash.main.pages.ActiveConnectionInfo
 import com.reid.clash.main.pages.ExternalReferenceInfo
+import com.reid.clash.main.pages.OverviewCardsRuntimeInfo
 import com.reid.clash.main.pages.OverviewPage
 import com.reid.clash.main.pages.PersistentTrafficStats
 import com.reid.clash.main.pages.ProfilesPage
+import com.reid.clash.main.pages.ProxyGroupItem
 import com.reid.clash.main.pages.ProxiesPage
 import com.reid.clash.main.pages.RealtimeTrafficSpeeds
+import com.reid.clash.main.pages.RuntimeEndpointConfig
 import com.reid.clash.main.pages.SettingsPage
 
 private enum class MainDestination(val title: String, val icon: ImageVector) {
@@ -81,17 +94,29 @@ fun MainPage(
     onClearStats: (() -> Unit)? = null,
     speeds: RealtimeTrafficSpeeds = RealtimeTrafficSpeeds(),
     incomingDeltaStats: PersistentTrafficStats? = null,
-    activeProfileName: String? = "config.yaml",
-    // 👇 新增的三个参数
+    activeProfileName: String? = null,
+    activeMode: String = "规则",
     activeConnectionsList: List<ActiveConnectionInfo> = emptyList(),
     externalRefsList: List<ExternalReferenceInfo> = emptyList(),
-    liveConnectionsCount: Long = 0L
+    liveConnectionsCount: Long = 0L,
+    cardsRuntimeInfo: OverviewCardsRuntimeInfo = OverviewCardsRuntimeInfo(),
+    endpointConfig: RuntimeEndpointConfig = RuntimeEndpointConfig(),
+    onSaveEndpointConfig: ((RuntimeEndpointConfig) -> Unit)? = null,
+    externalCtrlListen: String = "",
+    onFetchProxiesGroups: (suspend () -> Result<List<ProxyGroupItem>>)? = null,
+    onSelectProxyNode: (suspend (groupName: String, nodeName: String) -> Result<Unit>)? = null,
+    onTestProxyGroupDelay: (suspend (groupName: String, nodeNames: List<String>) -> Map<String, Long?>)? = null
 ) {
     var selectedDestination by remember { mutableIntStateOf(0) }
     val destinations = MainDestination.entries
+    val effectiveCtrlListen = externalCtrlListen.ifBlank { cardsRuntimeInfo.externalCtrlListen }
+
+    // 状态保存器：切换页面不丢失状态
+    val saveableStateHolder = rememberSaveableStateHolder()
 
     ClashTheme {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            // 关键：判断是否为大屏（电脑端）
             val wideLayout = maxWidth >= 700.dp
 
             if (wideLayout) {
@@ -106,30 +131,17 @@ fun MainPage(
                                 selected = selectedDestination == index,
                                 onClick = { selectedDestination = index },
                                 icon = {
-                                    Icon(
-                                        imageVector = item.icon,
-                                        contentDescription = item.title
-                                    )
+                                    Icon(imageVector = item.icon, contentDescription = item.title)
                                 },
                                 label = { Text(item.title) },
                                 alwaysShowLabel = true,
-                                colors =
-                                    NavigationRailItemDefaults.colors(
-                                        selectedIconColor =
-                                            MaterialTheme.colorScheme
-                                                .onPrimaryContainer,
-                                        selectedTextColor =
-                                            MaterialTheme.colorScheme.onSurface,
-                                        indicatorColor =
-                                            MaterialTheme.colorScheme
-                                                .primaryContainer,
-                                        unselectedIconColor =
-                                            MaterialTheme.colorScheme.onSurface
-                                                .copy(alpha = 0.75f),
-                                        unselectedTextColor =
-                                            MaterialTheme.colorScheme.onSurface
-                                                .copy(alpha = 0.75f)
-                                    )
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+                                )
                             )
                         }
                         Spacer(Modifier.weight(1f))
@@ -137,7 +149,9 @@ fun MainPage(
 
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         MainPageContent(
+                            saveableStateHolder = saveableStateHolder,
                             selectedIndex = selectedDestination,
+                            isWideLayout = true, // 👈 传入大屏标识
                             onSystemProxyToggle = onSystemProxyToggle,
                             onModeChange = onModeChange,
                             onTunToggle = onTunToggle,
@@ -149,10 +163,17 @@ fun MainPage(
                             speeds = speeds,
                             incomingDeltaStats = incomingDeltaStats,
                             activeProfileName = activeProfileName,
-                            // 👇 往下透传
+                            activeMode = activeMode,
                             activeConnectionsList = activeConnectionsList,
                             externalRefsList = externalRefsList,
-                            liveConnectionsCount = liveConnectionsCount
+                            liveConnectionsCount = liveConnectionsCount,
+                            cardsRuntimeInfo = cardsRuntimeInfo,
+                            endpointConfig = endpointConfig,
+                            onSaveEndpointConfig = onSaveEndpointConfig,
+                            externalCtrlListen = effectiveCtrlListen,
+                            onFetchProxiesGroups = onFetchProxiesGroups,
+                            onSelectProxyNode = onSelectProxyNode,
+                            onTestProxyGroupDelay = onTestProxyGroupDelay
                         )
                     }
                 }
@@ -160,7 +181,9 @@ fun MainPage(
                 Column(modifier = Modifier.fillMaxSize()) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         MainPageContent(
+                            saveableStateHolder = saveableStateHolder,
                             selectedIndex = selectedDestination,
+                            isWideLayout = false, // 👈 传入小屏标识
                             onSystemProxyToggle = onSystemProxyToggle,
                             onModeChange = onModeChange,
                             onTunToggle = onTunToggle,
@@ -172,10 +195,17 @@ fun MainPage(
                             speeds = speeds,
                             incomingDeltaStats = incomingDeltaStats,
                             activeProfileName = activeProfileName,
-                            // 👇 往下透传
+                            activeMode = activeMode,
                             activeConnectionsList = activeConnectionsList,
                             externalRefsList = externalRefsList,
-                            liveConnectionsCount = liveConnectionsCount
+                            liveConnectionsCount = liveConnectionsCount,
+                            cardsRuntimeInfo = cardsRuntimeInfo,
+                            endpointConfig = endpointConfig,
+                            onSaveEndpointConfig = onSaveEndpointConfig,
+                            externalCtrlListen = effectiveCtrlListen,
+                            onFetchProxiesGroups = onFetchProxiesGroups,
+                            onSelectProxyNode = onSelectProxyNode,
+                            onTestProxyGroupDelay = onTestProxyGroupDelay
                         )
                     }
 
@@ -188,23 +218,14 @@ fun MainPage(
                                 selected = selectedDestination == index,
                                 onClick = { selectedDestination = index },
                                 icon = {
-                                    Icon(
-                                        imageVector = item.icon,
-                                        contentDescription = item.title
-                                    )
+                                    Icon(imageVector = item.icon, contentDescription = item.title)
                                 },
                                 label = { Text(item.title) },
-                                colors =
-                                    NavigationBarItemDefaults.colors(
-                                        selectedIconColor =
-                                            MaterialTheme.colorScheme
-                                                .onPrimaryContainer,
-                                        selectedTextColor =
-                                            MaterialTheme.colorScheme.onSurface,
-                                        indicatorColor =
-                                            MaterialTheme.colorScheme
-                                                .primaryContainer
-                                    )
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                )
                             )
                         }
                     }
@@ -216,7 +237,9 @@ fun MainPage(
 
 @Composable
 private fun MainPageContent(
+    saveableStateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
     selectedIndex: Int,
+    isWideLayout: Boolean, // 👈 新增参数：判断是否为宽屏
     onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?, listenAddress: String?) -> Unit) -> Unit)?,
     onModeChange: ((mode: String, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,
     onTunToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,
@@ -228,33 +251,78 @@ private fun MainPageContent(
     speeds: RealtimeTrafficSpeeds,
     incomingDeltaStats: PersistentTrafficStats?,
     activeProfileName: String?,
-    // 👇 接收透传参数
+    activeMode: String,
     activeConnectionsList: List<ActiveConnectionInfo>,
     externalRefsList: List<ExternalReferenceInfo>,
-    liveConnectionsCount: Long
+    liveConnectionsCount: Long,
+    cardsRuntimeInfo: OverviewCardsRuntimeInfo,
+    endpointConfig: RuntimeEndpointConfig,
+    onSaveEndpointConfig: ((RuntimeEndpointConfig) -> Unit)?,
+    externalCtrlListen: String,
+    onFetchProxiesGroups: (suspend () -> Result<List<ProxyGroupItem>>)?,
+    onSelectProxyNode: (suspend (groupName: String, nodeName: String) -> Result<Unit>)?,
+    onTestProxyGroupDelay: (suspend (groupName: String, nodeNames: List<String>) -> Map<String, Long?>)?
 ) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        when (selectedIndex) {
-            0 -> OverviewPage(
-                onSystemProxyToggle = onSystemProxyToggle,
-                onModeChange = onModeChange,
-                onTunToggle = onTunToggle,
-                onDnsToggle = onDnsToggle,
-                onHttpSocksToggle = onHttpSocksToggle,
-                onExternalCtrlToggle = onExternalCtrlToggle,
-                onManageExternalRefs = onManageExternalRefs,
-                onClearStats = onClearStats,
-                speeds = speeds,
-                incomingDeltaStats = incomingDeltaStats,
-                activeProfileName = activeProfileName,
-                // 👇 最终传给 OverviewPage
-                activeConnectionsList = activeConnectionsList,
-                externalRefsList = externalRefsList,
-                liveConnectionsCount = liveConnectionsCount
-            )
-            1 -> ProfilesPage()
-            2 -> ProxiesPage()
-            3 -> SettingsPage()
+    AnimatedContent(
+        targetState = selectedIndex,
+        label = "AdaptivePageTransition",
+        transitionSpec = {
+            val direction = if (targetState > initialState) 1 else -1
+            
+            if (isWideLayout) {
+                // 👈 宽屏（导航栏在左侧）：垂直上下滚动，类似从下方弹入
+                (slideInVertically(animationSpec = tween(350)) { fullHeight -> direction * fullHeight / 2 } +
+                        fadeIn(animationSpec = tween(300))) togetherWith
+                        (slideOutVertically(animationSpec = tween(350)) { fullHeight -> -direction * fullHeight / 2 } +
+                                fadeOut(animationSpec = tween(250)))
+            } else {
+                // 👈 窄屏（导航栏在底部）：水平左右滚动，类似手机 App
+                (slideInHorizontally(animationSpec = tween(350)) { fullWidth -> direction * fullWidth / 2 } +
+                        fadeIn(animationSpec = tween(300))) togetherWith
+                        (slideOutHorizontally(animationSpec = tween(350)) { fullWidth -> -direction * fullWidth / 2 } +
+                                fadeOut(animationSpec = tween(250)))
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    ) { pageIndex ->
+        saveableStateHolder.SaveableStateProvider(pageIndex) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (pageIndex) {
+                    0 -> OverviewPage(
+                        onSystemProxyToggle = onSystemProxyToggle,
+                        onModeChange = onModeChange,
+                        onTunToggle = onTunToggle,
+                        onDnsToggle = onDnsToggle,
+                        onHttpSocksToggle = onHttpSocksToggle,
+                        onExternalCtrlToggle = onExternalCtrlToggle,
+                        onManageExternalRefs = onManageExternalRefs,
+                        onClearStats = onClearStats,
+                        speeds = speeds,
+                        incomingDeltaStats = incomingDeltaStats,
+                        activeProfileName = activeProfileName,
+                        activeConnectionsList = activeConnectionsList,
+                        externalRefsList = externalRefsList,
+                        liveConnectionsCount = liveConnectionsCount,
+                        cardsRuntimeInfo = cardsRuntimeInfo
+                    )
+
+                    1 -> ProfilesPage()
+
+                    2 -> ProxiesPage(
+                        refreshTriggerKey = externalCtrlListen,
+                        hasActiveProfile = !activeProfileName.isNullOrBlank(),
+                        activeMode = activeMode,
+                        onFetchGroups = onFetchProxiesGroups,
+                        onSelectProxy = onSelectProxyNode,
+                        onTestGroupDelay = onTestProxyGroupDelay
+                    )
+
+                    3 -> SettingsPage(
+                        endpointConfig = endpointConfig,
+                        onSaveEndpointConfig = onSaveEndpointConfig
+                    )
+                }
+            }
         }
     }
 }

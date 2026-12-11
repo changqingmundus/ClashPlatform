@@ -49,11 +49,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.reid.clash.core.MihomoProxiesClient
 import com.reid.clash.core.WindowsMihomoController
 import com.reid.clash.main.pages.ActiveConnectionInfo
 import com.reid.clash.main.pages.ExternalReferenceInfo
 import com.reid.clash.main.pages.PersistentTrafficStats
 import com.reid.clash.main.pages.RealtimeTrafficSpeeds
+import com.reid.clash.main.pages.RuntimeEndpointConfig
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.awt.Dimension
@@ -333,7 +335,19 @@ fun main() = application {
 
         var activeMode by remember { mutableStateOf("规则") }
         var proxyOrTrafficActive by remember { mutableStateOf(false) }
-        
+
+        // 供设置页与概览页共享的端点/端口配置与卡片运行参数
+        var endpointConfig by remember { mutableStateOf(RuntimeEndpointConfig()) }
+        var cardsRuntimeInfo by remember {
+            mutableStateOf(mihomoController.syncEffectiveAddressesFromConfig())
+        }
+
+        val proxiesClient = remember(cardsRuntimeInfo) {
+            MihomoProxiesClient(
+                baseUrlProvider = { cardsRuntimeInfo.externalCtrlListen }
+            )
+        }
+
         var speeds by remember { mutableStateOf(RealtimeTrafficSpeeds()) }
         var incomingDeltaStats by remember { mutableStateOf<PersistentTrafficStats?>(null) }
         var activeConnectionsList by remember { mutableStateOf<List<ActiveConnectionInfo>>(emptyList()) }
@@ -342,7 +356,6 @@ fun main() = application {
 
         DisposableEffect(window, taskbarIcons) {
             window.minimumSize = Dimension(300, 400)
-            // 修复类型推断报错：强制转换为 MutableList<Image>
             if (taskbarIcons.isNotEmpty()) {
                 window.iconImages = taskbarIcons.toMutableList()
             }
@@ -362,7 +375,7 @@ fun main() = application {
             if (!proxyOrTrafficActive) {
                 speeds = RealtimeTrafficSpeeds()
                 activeConnectionsList = emptyList()
-                externalRefsList = emptyList()
+                externalRefsList = mihomoController.scanExternalReferences()
                 liveConnectionsCount = 0L
                 return@LaunchedEffect
             }
@@ -460,7 +473,8 @@ fun main() = application {
                                         return@launch
                                     }
 
-                                    val listenAddr = mihomoController.resolveListenAddress()
+                                    cardsRuntimeInfo = mihomoController.syncEffectiveAddressesFromConfig()
+                                    val listenAddr = cardsRuntimeInfo.systemProxyListen
                                     val r2 = mihomoController.setSystemProxy(true, listenAddr)
                                     if (r2.isFailure) {
                                         mihomoController.stopCore()
@@ -489,6 +503,7 @@ fun main() = application {
                         onTunToggle = { enabled, onDone ->
                             coroutineScope.launch {
                                 val res = mihomoController.setTunEnabled(enabled)
+                                cardsRuntimeInfo = mihomoController.syncEffectiveAddressesFromConfig()
                                 if (enabled && mihomoController.isRunning()) proxyOrTrafficActive = true
                                 onDone(res.isSuccess, res.getOrNull() ?: res.exceptionOrNull()?.message)
                             }
@@ -496,22 +511,28 @@ fun main() = application {
                         onDnsToggle = { enabled, onDone ->
                             coroutineScope.launch {
                                 val res = mihomoController.setDnsEnabled(enabled)
+                                cardsRuntimeInfo = mihomoController.syncEffectiveAddressesFromConfig()
                                 onDone(res.isSuccess, res.getOrNull() ?: res.exceptionOrNull()?.message)
                             }
                         },
                         onHttpSocksToggle = { enabled, onDone ->
                             coroutineScope.launch {
                                 val res = mihomoController.setHttpSocksEnabled(enabled)
+                                cardsRuntimeInfo = mihomoController.syncEffectiveAddressesFromConfig()
+                                if (enabled && mihomoController.isRunning()) proxyOrTrafficActive = true
                                 onDone(res.isSuccess, res.getOrNull() ?: res.exceptionOrNull()?.message)
                             }
                         },
                         onExternalCtrlToggle = { enabled, onDone ->
                             coroutineScope.launch {
-                                val res = mihomoController.setExternalCtrlEnabled(enabled)
+                                val res = mihomoController.setExternalCtrlEnabled(enabled, openWebUi = false)
+                                cardsRuntimeInfo = mihomoController.syncEffectiveAddressesFromConfig()
+                                if (enabled && mihomoController.isRunning()) proxyOrTrafficActive = true
                                 onDone(res.isSuccess, res.getOrNull() ?: res.exceptionOrNull()?.message)
                             }
                         },
                         onManageExternalRefs = {
+                            externalRefsList = mihomoController.scanExternalReferences()
                             println("[Overview] Manage external references clicked")
                         },
                         onClearStats = {
@@ -522,7 +543,26 @@ fun main() = application {
                         incomingDeltaStats = incomingDeltaStats,
                         activeConnectionsList = activeConnectionsList,
                         externalRefsList = externalRefsList,
-                        liveConnectionsCount = liveConnectionsCount
+                        liveConnectionsCount = liveConnectionsCount,
+                        cardsRuntimeInfo = cardsRuntimeInfo,
+                        endpointConfig = endpointConfig,
+                        onSaveEndpointConfig = { updatedConfig ->
+                            coroutineScope.launch {
+                                val res = mihomoController.updateEndpointConfig(updatedConfig)
+                                if (res.isSuccess) {
+                                    endpointConfig = updatedConfig
+                                    cardsRuntimeInfo = res.getOrThrow()
+                                }
+                            }
+                        },
+                        activeMode = activeMode,
+                        onFetchProxiesGroups = { proxiesClient.fetchGroups() },
+                        onSelectProxyNode = { groupName, nodeName ->
+                            proxiesClient.selectProxy(groupName, nodeName)
+                        },
+                        onTestProxyGroupDelay = { _, nodeNames ->
+                            proxiesClient.testGroupDelays(nodeNames)
+                        }
                     )
                 }
             }

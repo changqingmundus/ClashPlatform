@@ -38,7 +38,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -61,6 +60,49 @@ import java.nio.ByteOrder
 import java.util.Properties
 import javax.imageio.ImageIO
 import kotlin.math.roundToInt
+import androidx.compose.runtime.saveable.rememberSaveable
+
+/**
+ * 提供给【设置页】统一读写与修改的地址、端口与外部控制配置接口
+ */
+data class RuntimeEndpointConfig(
+    val systemProxyAddress: String? = null,
+    val tunAddress: String = "198.18.0.1/16",
+    val tunAutoRoute: Boolean = true,
+    val tunDnsHijack: Boolean = true,
+    val tunStrictRoute: Boolean = false,
+    val dnsListenAddress: String? = null,
+    val dnsIpv6: Boolean = false,
+    val dnsFakeIp: Boolean = true,
+    val dnsHosts: Boolean = false,
+    val httpSocksHost: String = "127.0.0.1",
+    val httpSocksPort: Int? = null, // null 表示使用 config.yaml 中的 mixed-port（默认 7890）
+    val httpSocksAuthEnabled: Boolean = false,
+    val externalCtrlHost: String = "127.0.0.1",
+    val externalCtrlPort: Int? = null, // null 表示使用 config.yaml 中的 external-controller（默认 9090）
+    val externalCtrlAddress: String? = null,
+    val externalCtrlSecret: String? = null,
+    val externalWebUiUrl: String? = null // 自定义外部网页控制地址（如 http://127.0.0.1:9090/ui 或 metacubexd）
+)
+
+/**
+ * 概览页右侧 5 张功能卡片的实时运行参数展示模型
+ */
+data class OverviewCardsRuntimeInfo(
+    val systemProxyListen: String = "127.0.0.1:7890",
+    val tunAddress: String = "198.18.0.1/16",
+    val tunAutoRoute: Boolean = true,
+    val tunDnsHijack: Boolean = true,
+    val tunStrictRoute: Boolean = false,
+    val dnsListen: String = "127.0.0.1:1053",
+    val dnsIpv6: Boolean = false,
+    val dnsFakeIp: Boolean = true,
+    val dnsHosts: Boolean = false,
+    val httpSocksListen: String = "127.0.0.1:7890",
+    val httpSocksAuthEnabled: Boolean = false,
+    val externalCtrlListen: String = "127.0.0.1:9090",
+    val externalCtrlSecretEnabled: Boolean = false
+)
 
 /**
  * 当前活跃连接明细（域名/目标地址、进程名、代理链路与流量）
@@ -206,33 +248,30 @@ fun OverviewPage(
     activeConnectionsList: List<ActiveConnectionInfo> = emptyList(),
     externalRefsList: List<ExternalReferenceInfo> = emptyList(),
     activeProfileName: String? = null,
-    liveConnectionsCount: Long = 0L // 接收外部的当前实时连接数
+    liveConnectionsCount: Long = 0L,
+    cardsRuntimeInfo: OverviewCardsRuntimeInfo = OverviewCardsRuntimeInfo()
 ) {
-    var selectedMode by remember { mutableStateOf("规则") }
-    var systemProxy by remember { mutableStateOf(false) }
-    var systemProxyListenAddress by remember { mutableStateOf<String?>(null) }
-    var tunEnabled by remember { mutableStateOf(false) }
-    var dnsEnabled by remember { mutableStateOf(false) }
-    var httpSocksEnabled by remember { mutableStateOf(false) }
-    var externalCtrlEnabled by remember { mutableStateOf(false) }
+    var selectedMode by rememberSaveable { mutableStateOf("规则") }
+    var systemProxy by rememberSaveable { mutableStateOf(false) }
+    var systemProxyListenAddress by rememberSaveable { mutableStateOf<String?>(null) }
+    var tunEnabled by rememberSaveable { mutableStateOf(false) }
+    var dnsEnabled by rememberSaveable { mutableStateOf(false) }
+    var httpSocksEnabled by rememberSaveable { mutableStateOf(false) }
+    var externalCtrlEnabled by rememberSaveable { mutableStateOf(false) }
 
-    var proxyLoading by remember { mutableStateOf(false) }
-    var tunLoading by remember { mutableStateOf(false) }
-    var dnsLoading by remember { mutableStateOf(false) }
-    var httpSocksLoading by remember { mutableStateOf(false) }
-    var externalCtrlLoading by remember { mutableStateOf(false) }
+    var proxyLoading by rememberSaveable { mutableStateOf(false) }
+    var tunLoading by rememberSaveable { mutableStateOf(false) }
+    var dnsLoading by rememberSaveable { mutableStateOf(false) }
+    var httpSocksLoading by rememberSaveable { mutableStateOf(false) }
+    var externalCtrlLoading by rememberSaveable { mutableStateOf(false) }
+    var showExternalRefsDialog by rememberSaveable { mutableStateOf(false) }
 
-    var showExternalRefsDialog by remember { mutableStateOf(false) }
-
-    // 永久累计统计：启动时直接从本地持久化文件读取
     var totalStats by remember { mutableStateOf(PersistentStatsStore.load()) }
 
-    // 按连接 ID 追踪上一次采样字节数
     val connBytesSnapshot = remember { mutableStateMapOf<String, Pair<Long, Long>>() }
     var lastSampleTimeMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var computedSpeeds by remember { mutableStateOf(speeds) }
 
-    // --- 统一计算当前的连接状态 ---
     val isKernelRunning = systemProxy || tunEnabled || dnsEnabled || httpSocksEnabled || externalCtrlEnabled
     val liveConnectedCount: Long = when {
         !isKernelRunning && activeConnectionsList.isEmpty() && liveConnectionsCount == 0L -> 0L
@@ -355,19 +394,11 @@ fun OverviewPage(
 
     val density = LocalDensity.current
     val logoTargetPx = with(density) { (34.dp.toPx() * 2f).roundToInt().coerceAtLeast(68) }
-    val questionTargetPx = with(density) { (22.dp.toPx() * 2f).roundToInt().coerceAtLeast(44) }
 
     val resolvedLogoBitmap = remember(logoTargetPx) {
         loadPreferredPngOrIco(
             baseNames = listOf("clash-multiplatform", "clash_multiplatform", "clash", "app", "icon", "logo"),
             targetPx = logoTargetPx
-        )
-    }
-
-    val resolvedQuestionBitmap = remember(questionTargetPx) {
-        loadPreferredPngOrIco(
-            baseNames = listOf("question", "help", "info"),
-            targetPx = questionTargetPx
         )
     }
 
@@ -384,8 +415,8 @@ fun OverviewPage(
         if (!proxyLoading) {
             if (onSystemProxyToggle == null) {
                 systemProxy = targetEnabled
+                systemProxyListenAddress = if (targetEnabled) cardsRuntimeInfo.systemProxyListen else null
                 if (!targetEnabled) {
-                    systemProxyListenAddress = null
                     connBytesSnapshot.clear()
                     computedSpeeds = RealtimeTrafficSpeeds()
                 }
@@ -394,7 +425,11 @@ fun OverviewPage(
                 onSystemProxyToggle(targetEnabled) { success, _, listenAddr ->
                     if (success) {
                         systemProxy = targetEnabled
-                        systemProxyListenAddress = if (targetEnabled) listenAddr else null
+                        systemProxyListenAddress = if (targetEnabled) {
+                            listenAddr?.takeIf { it.isNotBlank() } ?: cardsRuntimeInfo.systemProxyListen
+                        } else {
+                            null
+                        }
                         if (!targetEnabled) {
                             connBytesSnapshot.clear()
                             computedSpeeds = RealtimeTrafficSpeeds()
@@ -498,7 +533,6 @@ fun OverviewPage(
                 ) {
                     LeftOverviewColumn(
                         logoBitmap = resolvedLogoBitmap,
-                        questionBitmap = resolvedQuestionBitmap,
                         isKernelRunning = isKernelRunning,
                         speeds = computedSpeeds,
                         liveConnectedCount = liveConnectedCount,
@@ -513,6 +547,7 @@ fun OverviewPage(
                         modes = modes,
                         selectedMode = selectedMode,
                         onSelectMode = handleModeSelect,
+                        cardsRuntimeInfo = cardsRuntimeInfo,
                         systemProxy = systemProxy,
                         systemProxyListenAddress = systemProxyListenAddress,
                         onSystemProxyChange = handleSystemProxyChange,
@@ -535,7 +570,6 @@ fun OverviewPage(
             } else {
                 LeftOverviewColumn(
                     logoBitmap = resolvedLogoBitmap,
-                    questionBitmap = resolvedQuestionBitmap,
                     isKernelRunning = isKernelRunning,
                     speeds = computedSpeeds,
                     liveConnectedCount = liveConnectedCount,
@@ -550,6 +584,7 @@ fun OverviewPage(
                     modes = modes,
                     selectedMode = selectedMode,
                     onSelectMode = handleModeSelect,
+                    cardsRuntimeInfo = cardsRuntimeInfo,
                     systemProxy = systemProxy,
                     systemProxyListenAddress = systemProxyListenAddress,
                     onSystemProxyChange = handleSystemProxyChange,
@@ -698,7 +733,6 @@ fun OverviewPage(
 @Composable
 private fun LeftOverviewColumn(
     logoBitmap: ImageBitmap?,
-    questionBitmap: ImageBitmap?,
     isKernelRunning: Boolean,
     speeds: RealtimeTrafficSpeeds,
     liveConnectedCount: Long,
@@ -757,18 +791,10 @@ private fun LeftOverviewColumn(
                         tint = Color(0xFF26364A),
                         modifier = Modifier.size(22.dp)
                     )
-                } else if (questionBitmap != null) {
-                    Image(
-                        bitmap = questionBitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        filterQuality = FilterQuality.High,
-                        modifier = Modifier.size(22.dp)
-                    )
                 } else {
-                    QuestionCircleIcon(
-                        tint = Color(0xFF26364A).copy(alpha = 0.8f),
-                        modifier = Modifier.size(22.dp)
+                    WarningTriangleIcon(
+                        tint = Color(0xFF0D213F),
+                        modifier = Modifier.size(24.dp)
                     )
                 }
 
@@ -882,6 +908,7 @@ private fun RightOverviewColumn(
     modes: List<String>,
     selectedMode: String,
     onSelectMode: (String) -> Unit,
+    cardsRuntimeInfo: OverviewCardsRuntimeInfo,
     systemProxy: Boolean,
     systemProxyListenAddress: String?,
     onSystemProxyChange: (Boolean) -> Unit,
@@ -956,32 +983,75 @@ private fun RightOverviewColumn(
             checked = systemProxy,
             onCheckedChange = onSystemProxyChange,
             enabled = !proxyLoading,
-            listenAddress = if (systemProxy) systemProxyListenAddress else null
+            detailPairs = if (systemProxy) {
+                listOf("监听在" to (systemProxyListenAddress ?: cardsRuntimeInfo.systemProxyListen))
+            } else {
+                emptyList()
+            }
         )
 
         OverviewSwitchCard(
             title = "TUN",
             checked = tunEnabled,
             onCheckedChange = onTunChange,
-            enabled = !tunLoading
+            enabled = !tunLoading,
+            detailPairs = if (tunEnabled) {
+                listOf(
+                    "地址" to cardsRuntimeInfo.tunAddress,
+                    "自动路由" to if (cardsRuntimeInfo.tunAutoRoute) "已启用" else "已禁用",
+                    "DNS 劫持" to if (cardsRuntimeInfo.tunDnsHijack) "已启用" else "已禁用",
+                    "增强" to if (cardsRuntimeInfo.tunStrictRoute) "已启用" else "不支持"
+                )
+            } else {
+                emptyList()
+            }
         )
+
         OverviewSwitchCard(
             title = "DNS 服务器",
             checked = dnsEnabled,
             onCheckedChange = onDnsChange,
-            enabled = !dnsLoading
+            enabled = !dnsLoading,
+            detailPairs = if (dnsEnabled) {
+                listOf(
+                    "监听在" to cardsRuntimeInfo.dnsListen,
+                    "IPv6" to if (cardsRuntimeInfo.dnsIpv6) "已启用" else "已禁用",
+                    "FakeIP" to if (cardsRuntimeInfo.dnsFakeIp) "已启用" else "已禁用",
+                    "Hosts" to if (cardsRuntimeInfo.dnsHosts) "已启用" else "已禁用"
+                )
+            } else {
+                emptyList()
+            }
         )
+
         OverviewSwitchCard(
             title = "HTTP 与 Socks5",
             checked = httpSocksEnabled,
             onCheckedChange = onHttpSocksChange,
-            enabled = !httpSocksLoading
+            enabled = !httpSocksLoading,
+            detailPairs = if (httpSocksEnabled) {
+                listOf(
+                    "监听在" to cardsRuntimeInfo.httpSocksListen,
+                    "认证" to if (cardsRuntimeInfo.httpSocksAuthEnabled) "已启用" else "已禁用"
+                )
+            } else {
+                emptyList()
+            }
         )
+
         OverviewSwitchCard(
             title = "外部控制",
             checked = externalCtrlEnabled,
             onCheckedChange = onExternalCtrlChange,
-            enabled = !externalCtrlLoading
+            enabled = !externalCtrlLoading,
+            detailPairs = if (externalCtrlEnabled) {
+                listOf(
+                    "监听在" to cardsRuntimeInfo.externalCtrlListen,
+                    "密钥" to if (cardsRuntimeInfo.externalCtrlSecretEnabled) "已启用" else "已禁用"
+                )
+            } else {
+                emptyList()
+            }
         )
     }
 }
@@ -1172,38 +1242,36 @@ private fun CheckCircleIcon(
     }
 }
 
+/**
+ * 空闲状态实心三角形感叹号图标（还原参考图样式）
+ */
 @Composable
-private fun QuestionCircleIcon(
+private fun WarningTriangleIcon(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
-        drawCircle(
-            color = tint,
-            style = Stroke(width = size.minDimension * 0.09f)
-        )
+        val trianglePath = Path().apply {
+            moveTo(size.width * 0.50f, size.height * 0.10f)
+            lineTo(size.width * 0.94f, size.height * 0.88f)
+            lineTo(size.width * 0.06f, size.height * 0.88f)
+            close()
+        }
+        drawPath(path = trianglePath, color = tint)
 
-        drawArc(
-            color = tint,
-            startAngle = -150f,
-            sweepAngle = 225f,
-            useCenter = false,
-            topLeft = Offset(size.width * 0.34f, size.height * 0.25f),
-            size = Size(size.width * 0.32f, size.height * 0.30f),
-            style = Stroke(width = size.minDimension * 0.09f)
-        )
-
+        val barWidth = size.width * 0.095f
         drawLine(
-            color = tint,
-            start = Offset(size.width * 0.5f, size.height * 0.55f),
-            end = Offset(size.width * 0.5f, size.height * 0.64f),
-            strokeWidth = size.minDimension * 0.09f
+            color = Color.White,
+            start = Offset(size.width * 0.50f, size.height * 0.38f),
+            end = Offset(size.width * 0.50f, size.height * 0.63f),
+            strokeWidth = barWidth,
+            cap = StrokeCap.Butt
         )
 
         drawCircle(
-            color = tint,
-            radius = size.minDimension * 0.055f,
-            center = Offset(size.width * 0.5f, size.height * 0.76f)
+            color = Color.White,
+            radius = barWidth * 0.58f,
+            center = Offset(size.width * 0.50f, size.height * 0.76f)
         )
     }
 }
@@ -1255,7 +1323,7 @@ private fun OverviewSwitchCard(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
-    listenAddress: String? = null
+    detailPairs: List<Pair<String, String>> = emptyList()
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1266,7 +1334,7 @@ private fun OverviewSwitchCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1286,18 +1354,33 @@ private fun OverviewSwitchCard(
                 )
             }
 
-            if (checked && !listenAddress.isNullOrBlank()) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "监听在",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF28558D)
-                    )
-                    Text(
-                        text = listenAddress,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFF26364A)
-                    )
+            if (checked && detailPairs.isNotEmpty()) {
+                detailPairs.chunked(2).forEach { rowPairs ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowPairs.forEach { (label, value) ->
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFF28558D)
+                                )
+                                Text(
+                                    text = value,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFF26364A)
+                                )
+                            }
+                        }
+                        if (rowPairs.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }

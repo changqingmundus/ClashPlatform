@@ -2,13 +2,15 @@ package com.reid.clash.core
 
 import com.reid.clash.main.pages.ActiveConnectionInfo
 import com.reid.clash.main.pages.ExternalReferenceInfo
+import com.reid.clash.main.pages.OverviewCardsRuntimeInfo
 import com.reid.clash.main.pages.PersistentTrafficStats
 import com.reid.clash.main.pages.RealtimeTrafficSpeeds
+import com.reid.clash.main.pages.RuntimeEndpointConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.awt.Desktop
 import java.io.File
-import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -38,10 +40,8 @@ private fun formatRate(bytesPerSec: Long): String {
 }
 
 class WindowsMihomoController(
-    private val proxyServer: String = "127.0.0.1:7890",
-    private val controllerBaseUrl: String = "http://127.0.0.1:9090",
-    private val randomizeProxyPort: Boolean = true,
-    private val randomizeControllerPort: Boolean = true
+    private val defaultProxyServer: String = "127.0.0.1:7890",
+    private val defaultControllerAddress: String = "127.0.0.1:9090"
 ) {
     private val coreDir: File = findCoreDirectory()
 
@@ -60,12 +60,21 @@ class WindowsMihomoController(
     var currentMode: String = "规则"
         private set
 
+    /**
+     * 设置页可修改的监听与端口配置：
+     * - 未在设置页覆盖时，默认读取 config.yaml 中的配置；若配置文件也没写，则回退到 7890 / 9090
+     */
     @Volatile
-    var activeListenAddress: String = proxyServer
+    var endpointConfig: RuntimeEndpointConfig = RuntimeEndpointConfig()
         private set
 
     @Volatile
-    private var activeControllerUrl: String = controllerBaseUrl
+    var activeListenAddress: String = defaultProxyServer
+        private set
+
+    @Volatile
+    var activeControllerAddress: String = defaultControllerAddress
+        private set
 
     private data class ConnBytes(val upload: Long, val download: Long)
 
@@ -73,6 +82,10 @@ class WindowsMihomoController(
     private var prevGlobalUploadTotal: Long = -1L
     private var prevGlobalDownloadTotal: Long = -1L
     private var lastSampleTimeMs: Long = 0L
+
+    init {
+        syncEffectiveAddressesFromConfig()
+    }
 
     companion object {
         private fun findCoreDirectory(): File {
@@ -90,20 +103,11 @@ class WindowsMihomoController(
             } ?: candidates.first()
         }
 
-        private fun allocateFreeLocalPort(preferredPort: Int? = null): Int {
-            if (preferredPort != null && preferredPort in 1024..65535) {
-                try {
-                    ServerSocket(preferredPort).use { return preferredPort }
-                } catch (_: Exception) {
-                }
-            }
-            ServerSocket(0).use { socket ->
-                return socket.localPort
-            }
-        }
-
+        private val mixedPortRegex = Regex("""(?m)^\s*mixed-port\s*:\s*(\d+)""")
         private val portRegex = Regex("""(?m)^\s*(?:mixed-port|port|socks-port)\s*:\s*(\d+)""")
-        private val boundAddrRegex = Regex("""(127\.0\.0\.1:\d+|0\.0\.0\.0:\d+|\[::1\]:\d+)""")
+        private val extCtrlRegex = Regex("""(?m)^\s*external-controller\s*:\s*['"]?([^\s'"#]+)['"]?""")
+        private val secretRegex = Regex("""(?m)^\s*secret\s*:\s*['"]?([^\r\n'"#]+)['"]?""")
+        private val dnsListenRegex = Regex("""(?m)^\s*listen\s*:\s*['"]?([^\s'"#]+)['"]?""")
 
         private fun mapUiModeToApiMode(uiMode: String): String {
             return when (uiMode.trim()) {
@@ -119,52 +123,142 @@ class WindowsMihomoController(
         return process?.isAlive == true
     }
 
-    fun resolveListenAddress(): String {
-        if (logFile.isFile) {
-            val tailLog = runCatching { logFile.readText().takeLast(4000) }.getOrDefault("")
-            val matches = boundAddrRegex.findAll(tailLog).map { it.value }.toList()
-            if (matches.isNotEmpty()) {
-                val latest = matches.last().replace("0.0.0.0:", "127.0.0.1:")
-                activeListenAddress = latest
-                return latest
-            }
-        }
-        return activeListenAddress
-    }
-
     /**
-     * 安全覆写顶层配置字段生成运行时配置，避免破坏原 config.yaml 的多行块结构
+     * 解析当前生效的代理端口、外部控制端口（优先设置页自定义，其次配置文件，最后默认 7890 / 9090）
      */
-    private fun prepareRuntimeConfig(): File {
+    fun syncEffectiveAddressesFromConfig(): OverviewCardsRuntimeInfo {
         val rawText = if (configFile.isFile) {
             runCatching { configFile.readText(StandardCharsets.UTF_8) }.getOrDefault("")
         } else {
             ""
         }
 
-        val fallbackProxyPort = proxyServer.substringAfter(":", "7890").toIntOrNull() ?: 7890
-        val configProxyPort = portRegex.find(rawText)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val chosenProxyPort = if (randomizeProxyPort) {
-            allocateFreeLocalPort(null)
-        } else {
-            allocateFreeLocalPort(configProxyPort ?: fallbackProxyPort)
+        val cfgProxyPort = mixedPortRegex.find(rawText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: portRegex.find(rawText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val cfgExtCtrl = extCtrlRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
+        val cfgSecret = secretRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val cfgDnsListen = dnsListenRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
+
+        // 1. HTTP 与 Socks5 端口：设置页有填写 -> 用设置页；否则用 config.yaml；否则用 7890
+        val effectiveHttpPort = endpointConfig.httpSocksPort
+            ?: cfgProxyPort
+            ?: defaultProxyServer.substringAfter(":", "7890").toIntOrNull()
+            ?: 7890
+        val httpHost = endpointConfig.httpSocksHost.ifBlank { "127.0.0.1" }
+        val httpSocksListen = "$httpHost:$effectiveHttpPort"
+
+        // 2. 系统代理端口：设置页有指定则用设置页，否则直接对齐 HTTP 与 Socks5 端口
+        val sysProxyListen = endpointConfig.systemProxyAddress?.takeIf { it.isNotBlank() } ?: httpSocksListen
+
+        // 3. 外部控制端口：设置页有填写 -> 用设置页；否则严格用 config.yaml 的 external-controller；否则 127.0.0.1:9090
+        val normalizedCfgCtrl = when {
+            cfgExtCtrl.isNullOrBlank() -> null
+            cfgExtCtrl.startsWith(":") -> "127.0.0.1$cfgExtCtrl"
+            cfgExtCtrl.startsWith("0.0.0.0:") -> "127.0.0.1:${cfgExtCtrl.substringAfter(":")}"
+            else -> cfgExtCtrl
+        }
+        val effectiveCtrlListen = when {
+            endpointConfig.externalCtrlPort != null -> {
+                val ctrlHost = endpointConfig.externalCtrlHost.ifBlank { "127.0.0.1" }
+                "$ctrlHost:${endpointConfig.externalCtrlPort}"
+            }
+            !endpointConfig.externalCtrlAddress.isNullOrBlank() -> endpointConfig.externalCtrlAddress!!
+            !normalizedCfgCtrl.isNullOrBlank() -> normalizedCfgCtrl
+            else -> defaultControllerAddress
         }
 
-        val defaultCtrlPort = URI.create(controllerBaseUrl).port.takeIf { it in 1024..65535 } ?: 9090
-        val chosenCtrlPort = if (randomizeControllerPort) {
-            allocateFreeLocalPort(null)
-        } else {
-            allocateFreeLocalPort(defaultCtrlPort)
+        // 4. DNS 监听地址
+        val normalizedCfgDns = when {
+            cfgDnsListen.isNullOrBlank() -> "127.0.0.1:1053"
+            cfgDnsListen.startsWith(":") -> "127.0.0.1$cfgDnsListen"
+            cfgDnsListen.startsWith("0.0.0.0:") -> "127.0.0.1:${cfgDnsListen.substringAfter(":")}"
+            else -> cfgDnsListen
+        }
+        val effectiveDnsListen = endpointConfig.dnsListenAddress?.takeIf { it.isNotBlank() } ?: normalizedCfgDns
+
+        val effectiveSecret = endpointConfig.externalCtrlSecret ?: cfgSecret
+
+        activeListenAddress = sysProxyListen
+        activeControllerAddress = effectiveCtrlListen
+
+        return OverviewCardsRuntimeInfo(
+            systemProxyListen = sysProxyListen,
+            tunAddress = endpointConfig.tunAddress.ifBlank { "198.18.0.1/16" },
+            tunAutoRoute = endpointConfig.tunAutoRoute,
+            tunDnsHijack = endpointConfig.tunDnsHijack,
+            tunStrictRoute = endpointConfig.tunStrictRoute,
+            dnsListen = effectiveDnsListen,
+            dnsIpv6 = endpointConfig.dnsIpv6,
+            dnsFakeIp = endpointConfig.dnsFakeIp,
+            dnsHosts = endpointConfig.dnsHosts,
+            httpSocksListen = httpSocksListen,
+            httpSocksAuthEnabled = endpointConfig.httpSocksAuthEnabled,
+            externalCtrlListen = effectiveCtrlListen,
+            externalCtrlSecretEnabled = effectiveSecret.isNotBlank()
+        )
+    }
+
+    /**
+     * 提供给【设置页】调用的接口：更新端口/地址配置，若内核正在运行则自动重载生效
+     */
+    suspend fun updateEndpointConfig(newConfig: RuntimeEndpointConfig): Result<OverviewCardsRuntimeInfo> =
+        withContext(Dispatchers.IO) {
+            endpointConfig = newConfig
+            val runtimeInfo = syncEffectiveAddressesFromConfig()
+            if (isRunning()) {
+                // 重新生成运行时配置并平滑重启内核使新端口生效
+                stopCore()
+                val startRes = startCore()
+                if (startRes.isFailure) {
+                    return@withContext Result.failure(
+                        startRes.exceptionOrNull() ?: IllegalStateException("应用新端口配置重启内核失败")
+                    )
+                }
+            }
+            Result.success(runtimeInfo)
         }
 
-        val host = proxyServer.substringBefore(":", "127.0.0.1").ifBlank { "127.0.0.1" }
-        activeListenAddress = "$host:$chosenProxyPort"
-        activeControllerUrl = "http://127.0.0.1:$chosenCtrlPort"
+    fun resolveListenAddress(): String {
+        return syncEffectiveAddressesFromConfig().systemProxyListen
+    }
 
+    private fun getControllerBaseUrl(): String {
+        val addr = activeControllerAddress.trim().removePrefix("http://").removePrefix("https://")
+        return "http://$addr"
+    }
+
+    private fun getEffectiveSecret(): String {
+        if (!endpointConfig.externalCtrlSecret.isNullOrBlank()) {
+            return endpointConfig.externalCtrlSecret!!
+        }
+        if (configFile.isFile) {
+            val rawText = runCatching { configFile.readText(StandardCharsets.UTF_8) }.getOrDefault("")
+            return secretRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        }
+        return ""
+    }
+
+    /**
+     * 仅按设置页 / 配置文件的确定值生成运行时配置，绝不随机生成或篡改端口为 proxyPort + 1
+     */
+    private fun prepareRuntimeConfig(): File {
+        val info = syncEffectiveAddressesFromConfig()
+        val rawText = if (configFile.isFile) {
+            runCatching { configFile.readText(StandardCharsets.UTF_8) }.getOrDefault("")
+        } else {
+            ""
+        }
+
+        val targetMixedPort = info.httpSocksListen.substringAfter(":", "7890").toIntOrNull() ?: 7890
+        val targetExtCtrl = info.externalCtrlListen
         val apiMode = mapUiModeToApiMode(currentMode)
+
         var replacedMixedPort = false
         var replacedExtCtrl = false
         var replacedMode = false
+        var replacedSecret = false
+
+        val customSecret = endpointConfig.externalCtrlSecret
 
         val updatedLines = rawText.lines().map { line ->
             val leadingSpace = line.takeWhile { it == ' ' || it == '\t' }
@@ -173,15 +267,19 @@ class WindowsMihomoController(
                 when {
                     trimmed.startsWith("mixed-port:") -> {
                         replacedMixedPort = true
-                        "mixed-port: $chosenProxyPort"
+                        "mixed-port: $targetMixedPort"
                     }
                     trimmed.startsWith("external-controller:") -> {
                         replacedExtCtrl = true
-                        "external-controller: 127.0.0.1:$chosenCtrlPort"
+                        "external-controller: $targetExtCtrl"
                     }
                     trimmed.startsWith("mode:") -> {
                         replacedMode = true
                         "mode: $apiMode"
+                    }
+                    customSecret != null && trimmed.startsWith("secret:") -> {
+                        replacedSecret = true
+                        "secret: \"$customSecret\""
                     }
                     else -> line
                 }
@@ -191,9 +289,10 @@ class WindowsMihomoController(
         }
 
         val prefixLines = buildList {
-            if (!replacedMixedPort) add("mixed-port: $chosenProxyPort")
-            if (!replacedExtCtrl) add("external-controller: 127.0.0.1:$chosenCtrlPort")
+            if (!replacedMixedPort) add("mixed-port: $targetMixedPort")
+            if (!replacedExtCtrl) add("external-controller: $targetExtCtrl")
             if (!replacedMode) add("mode: $apiMode")
+            if (customSecret != null && !replacedSecret) add("secret: \"$customSecret\"")
         }
 
         val finalContent = if (prefixLines.isEmpty()) {
@@ -222,14 +321,8 @@ class WindowsMihomoController(
 
     suspend fun startCore(): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            println("[Mihomo] Working directory: ${System.getProperty("user.dir")}")
-            println("[Mihomo] Core directory: ${coreDir.absolutePath}")
-            println("[Mihomo] Executable: ${coreExe.absolutePath}")
-            println("[Mihomo] Config: ${configFile.absolutePath}")
-
             if (isRunning()) {
-                println("[Mihomo] Core is already running")
-                resolveListenAddress()
+                syncEffectiveAddressesFromConfig()
                 return@withContext Result.success(Unit)
             }
 
@@ -259,15 +352,10 @@ class WindowsMihomoController(
             var newProcess = launchProcess(activeConfig)
             delay(1000)
 
-            // 若运行时配置因原 YAML 特殊格式解析失败，自动回退使用原始 config.yaml 启动
             if (!newProcess.isAlive && configFile.isFile) {
                 val errTail = runCatching { logFile.readText().takeLast(2000) }.getOrDefault("")
                 if (errTail.contains("Parse config error", ignoreCase = true)) {
                     println("[Mihomo] Runtime config parse warning, fallback to original config.yaml")
-                    activeListenAddress = portRegex.find(configFile.readText())?.groupValues?.getOrNull(1)?.let {
-                        "${proxyServer.substringBefore(":", "127.0.0.1")}:$it"
-                    } ?: proxyServer
-                    activeControllerUrl = controllerBaseUrl
                     newProcess = launchProcess(configFile)
                     delay(1000)
                 }
@@ -289,13 +377,13 @@ class WindowsMihomoController(
             }
 
             process = newProcess
-            resolveListenAddress()
+            syncEffectiveAddressesFromConfig()
             prevConnMap.clear()
             prevGlobalUploadTotal = -1L
             prevGlobalDownloadTotal = -1L
             lastSampleTimeMs = System.currentTimeMillis()
 
-            println("[Mihomo] Core started, proxy=$activeListenAddress, controller=$activeControllerUrl")
+            println("[Mihomo] Core started, proxy=$activeListenAddress, controller=$activeControllerAddress")
             Result.success(Unit)
 
         } catch (e: Exception) {
@@ -311,12 +399,7 @@ class WindowsMihomoController(
 
             if (currentProcess != null && currentProcess.isAlive) {
                 currentProcess.destroy()
-
-                val stopped = currentProcess.waitFor(
-                    2,
-                    TimeUnit.SECONDS
-                )
-
+                val stopped = currentProcess.waitFor(2, TimeUnit.SECONDS)
                 if (!stopped) {
                     currentProcess.destroyForcibly()
                     currentProcess.waitFor(2, TimeUnit.SECONDS)
@@ -329,19 +412,18 @@ class WindowsMihomoController(
             prevGlobalDownloadTotal = -1L
             lastSampleTimeMs = 0L
             println("[Mihomo] Core stopped")
-
             Result.success(Unit)
-
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
     suspend fun setSystemProxy(enabled: Boolean, listenAddress: String? = null): Result<String> {
+        val info = syncEffectiveAddressesFromConfig()
         val targetServer = if (enabled) {
-            (listenAddress ?: activeListenAddress).ifBlank { proxyServer }
+            (listenAddress ?: info.systemProxyListen).ifBlank { defaultProxyServer }
         } else {
-            activeListenAddress.ifBlank { proxyServer }
+            info.systemProxyListen.ifBlank { defaultProxyServer }
         }
 
         val res = WindowsSystemProxy.setEnabled(
@@ -355,12 +437,21 @@ class WindowsMihomoController(
         }
     }
 
-    private fun sendPatchJson(urlStr: String, jsonBody: String): Pair<Int, String> {
-        val request = HttpRequest.newBuilder()
+    private fun newAuthorizedRequestBuilder(urlStr: String): HttpRequest.Builder {
+        val builder = HttpRequest.newBuilder()
             .uri(URI.create(urlStr))
             .timeout(Duration.ofSeconds(2))
-            .header("Content-Type", "application/json; charset=utf-8")
             .header("Accept", "application/json")
+        val secret = getEffectiveSecret()
+        if (secret.isNotBlank()) {
+            builder.header("Authorization", "Bearer $secret")
+        }
+        return builder
+    }
+
+    private fun sendPatchJson(urlStr: String, jsonBody: String): Pair<Int, String> {
+        val request = newAuthorizedRequestBuilder(urlStr)
+            .header("Content-Type", "application/json; charset=utf-8")
             .method("PATCH", HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
             .build()
 
@@ -375,21 +466,18 @@ class WindowsMihomoController(
         }
 
         val apiMode = mapUiModeToApiMode(mode)
-        val urlStr = "${activeControllerUrl.trimEnd('/')}/configs"
+        val urlStr = "${getControllerBaseUrl().trimEnd('/')}/configs"
         val body = """{"mode":"$apiMode"}"""
 
         return@withContext try {
             val (code, respBody) = sendPatchJson(urlStr, body)
             if (code in 200..299) {
-                println("[Mihomo] PATCH /configs success: mode=$mode ($apiMode)")
                 Result.success(Unit)
             } else {
-                println("[Mihomo] PATCH /configs failed: HTTP $code $respBody")
-                Result.failure(IllegalStateException("切换模式失败 (HTTP $code): $respBody"))
+                Result.failure(IllegalStateException("切换模式失败 (HTTP $code):$respBody"))
             }
         } catch (e: Exception) {
-            println("[Mihomo] PATCH /configs error: ${e.message}")
-            Result.failure(IllegalStateException("无法连接控制接口 $urlStr: ${e.message}", e))
+            Result.failure(IllegalStateException("无法连接控制接口 $urlStr:${e.message}", e))
         }
     }
 
@@ -397,14 +485,14 @@ class WindowsMihomoController(
         if (!isRunning()) {
             return@withContext Result.success(if (enabled) "TUN 已开启" else "TUN 已关闭")
         }
-        val urlStr = "${activeControllerUrl.trimEnd('/')}/configs"
+        val urlStr = "${getControllerBaseUrl().trimEnd('/')}/configs"
         val body = """{"tun":{"enable":$enabled}}"""
         return@withContext try {
             val (code, respBody) = sendPatchJson(urlStr, body)
             if (code in 200..299) {
                 Result.success(if (enabled) "TUN 已开启" else "TUN 已关闭")
             } else {
-                Result.failure(IllegalStateException("TUN 设置失败 (HTTP $code): $respBody"))
+                Result.failure(IllegalStateException("TUN 设置失败 (HTTP $code):$respBody"))
             }
         } catch (e: Exception) {
             Result.failure(IllegalStateException("控制接口请求异常: ${e.message}", e))
@@ -412,16 +500,66 @@ class WindowsMihomoController(
     }
 
     suspend fun setDnsEnabled(enabled: Boolean): Result<String> = withContext(Dispatchers.IO) {
-        Result.success(if (enabled) "DNS 服务器状态已记录" else "DNS 服务器状态已关闭")
+        val info = syncEffectiveAddressesFromConfig()
+        Result.success(if (enabled) "DNS 服务器已监听在 ${info.dnsListen}" else "DNS 服务器已关闭")
     }
 
     suspend fun setHttpSocksEnabled(enabled: Boolean): Result<String> = withContext(Dispatchers.IO) {
-        Result.success(if (enabled) "HTTP 与 Socks5 状态已记录" else "HTTP 与 Socks5 状态已关闭")
+        val info = syncEffectiveAddressesFromConfig()
+        if (enabled && !isRunning()) {
+            val startRes = startCore()
+            if (startRes.isFailure) {
+                return@withContext Result.failure(
+                    startRes.exceptionOrNull() ?: IllegalStateException("启动 HTTP/Socks5 监听失败")
+                )
+            }
+        }
+        Result.success(if (enabled) "HTTP 与 Socks5 已监听在 ${info.httpSocksListen}" else "HTTP 与 Socks5 已关闭")
     }
 
-    suspend fun setExternalCtrlEnabled(enabled: Boolean): Result<String> = withContext(Dispatchers.IO) {
-        Result.success(if (enabled) "外部控制状态已记录" else "外部控制状态已关闭")
-    }
+    /**
+     * 外部控制开关：
+     * 开启时确保内核及 external-controller 就绪，并自动通过系统浏览器打开外部网页控制面板
+     */
+    suspend fun setExternalCtrlEnabled(enabled: Boolean, openWebUi: Boolean = true): Result<String> =
+        withContext(Dispatchers.IO) {
+            val info = syncEffectiveAddressesFromConfig()
+            if (!enabled) {
+                return@withContext Result.success("外部控制已关闭")
+            }
+
+            if (!isRunning()) {
+                val startRes = startCore()
+                if (startRes.isFailure) {
+                    return@withContext Result.failure(
+                        startRes.exceptionOrNull() ?: IllegalStateException("启动外部控制接口失败")
+                    )
+                }
+            }
+
+            val baseUrl = getControllerBaseUrl().trimEnd('/')
+            val secret = getEffectiveSecret()
+            val host = activeControllerAddress.substringBefore(":", "127.0.0.1")
+            val port = activeControllerAddress.substringAfter(":", "9090")
+
+            val webDashboardUrl = endpointConfig.externalWebUiUrl?.takeIf { it.isNotBlank() }
+                ?: buildString {
+                    append("$baseUrl/ui")
+                    if (secret.isNotBlank()) {
+                        append("?hostname=$host&port=$port&secret=$secret")
+                    }
+                }
+
+            if (openWebUi) {
+                runCatching {
+                    if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                        Desktop.getDesktop().browse(URI.create(webDashboardUrl))
+                    }
+                }
+            }
+
+            Result.success("外部控制已开启 (${info.externalCtrlListen})")
+        }
 
     fun scanExternalReferences(): List<ExternalReferenceInfo> {
         val refs = ArrayList<ExternalReferenceInfo>()
@@ -529,12 +667,9 @@ class WindowsMihomoController(
         }
         lastSampleTimeMs = nowMs
 
-        val urlStr = "${activeControllerUrl.trimEnd('/')}/connections"
+        val urlStr = "${getControllerBaseUrl().trimEnd('/')}/connections"
         val jsonText = runCatching {
-            val request = HttpRequest.newBuilder()
-                .uri(URI.create(urlStr))
-                .timeout(Duration.ofMillis(1500))
-                .header("Accept", "application/json")
+            val request = newAuthorizedRequestBuilder(urlStr)
                 .GET()
                 .build()
             val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))

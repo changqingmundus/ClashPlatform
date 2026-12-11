@@ -43,7 +43,10 @@ private enum class SettingsCategory(
 }
 
 @Composable
-fun SettingsPage() {
+fun SettingsPage(
+    endpointConfig: RuntimeEndpointConfig = RuntimeEndpointConfig(),
+    onSaveEndpointConfig: ((RuntimeEndpointConfig) -> Unit)? = null
+) {
     var selectedCategory by remember { mutableStateOf<SettingsCategory?>(null) }
 
     Row(
