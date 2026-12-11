@@ -28,8 +28,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -41,6 +42,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,9 +62,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -93,7 +99,7 @@ private data class ProfileCardData(
     val expireText: String? = null
 )
 
-private fun resolveCoreCfgDir(): File {
+fun resolveCoreCfgDir(): File {
     val candidates = listOf(
         File("corecfg"),
         File("../corecfg"),
@@ -112,6 +118,124 @@ private fun activateProfileFile(sourceFile: File) {
     }
 }
 
+fun parseProxyGroupsFromYamlFile(yamlFile: File = File(resolveCoreCfgDir(), "config.yaml")): List<ProxyGroupItem> {
+    if (!yamlFile.exists() || !yamlFile.isFile) return emptyList()
+    val lines = yamlFile.readLines()
+
+    var section = ""
+    val allProxyNames = mutableListOf<String>()
+    val rawGroups = mutableListOf<Triple<String, String, MutableList<String>>>()
+
+    var currentGroupName: String? = null
+    var currentGroupType = "select"
+    var currentGroupProxies = mutableListOf<String>()
+    var inGroupProxiesList = false
+
+    fun flushGroup() {
+        val gName = currentGroupName
+        if (!gName.isNullOrBlank()) {
+            rawGroups.add(Triple(gName, currentGroupType, currentGroupProxies.toMutableList()))
+        }
+        currentGroupName = null
+        currentGroupType = "select"
+        currentGroupProxies = mutableListOf()
+        inGroupProxiesList = false
+    }
+
+    for (rawLine in lines) {
+        val trimmed = rawLine.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+
+        if (!rawLine.startsWith(" ") && !rawLine.startsWith("\t") && trimmed.endsWith(":")) {
+            flushGroup()
+            section = trimmed.removeSuffix(":").trim()
+            continue
+        }
+
+        when (section) {
+            "proxies" -> {
+                val inlineName = Regex("""name\s*:\s*['"]?([^,'"}]+)['"]?""").find(trimmed)?.groupValues?.get(1)?.trim()
+                if (!inlineName.isNullOrBlank() && (trimmed.startsWith("-") || trimmed.startsWith("name:"))) {
+                    if (!allProxyNames.contains(inlineName)) {
+                        allProxyNames.add(inlineName)
+                    }
+                }
+            }
+            "proxy-groups" -> {
+                val indent = rawLine.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+                if (trimmed.startsWith("-") && indent <= 4) {
+                    flushGroup()
+                    val nameMatch = Regex("""name\s*:\s*['"]?([^,'"}]+)['"]?""").find(trimmed)
+                    currentGroupName = nameMatch?.groupValues?.get(1)?.trim()
+                    val typeMatch = Regex("""type\s*:\s*['"]?([^,'"}]+)['"]?""").find(trimmed)
+                    if (typeMatch != null) currentGroupType = typeMatch.groupValues[1].trim()
+
+                    val inlineList = Regex("""proxies\s*:\s*\[([^\]]*)]""").find(trimmed)?.groupValues?.get(1)
+                    if (inlineList != null) {
+                        inlineList.split(",").map { it.trim().trim('\'', '"') }
+                            .filter { it.isNotBlank() }
+                            .forEach { currentGroupProxies.add(it) }
+                    }
+                } else if (currentGroupName != null) {
+                    if (trimmed.startsWith("name:")) {
+                        currentGroupName = trimmed.substringAfter("name:").trim().trim('\'', '"')
+                        inGroupProxiesList = false
+                    } else if (trimmed.startsWith("type:")) {
+                        currentGroupType = trimmed.substringAfter("type:").trim().trim('\'', '"')
+                        inGroupProxiesList = false
+                    } else if (trimmed.startsWith("proxies:")) {
+                        val rest = trimmed.substringAfter("proxies:").trim()
+                        if (rest.startsWith("[") && rest.endsWith("]")) {
+                            rest.removePrefix("[").removeSuffix("]").split(",")
+                                .map { it.trim().trim('\'', '"') }
+                                .filter { it.isNotBlank() }
+                                .forEach { currentGroupProxies.add(it) }
+                            inGroupProxiesList = false
+                        } else {
+                            inGroupProxiesList = true
+                        }
+                    } else if (inGroupProxiesList && trimmed.startsWith("-")) {
+                        val item = trimmed.removePrefix("-").trim().trim('\'', '"')
+                        if (item.isNotBlank()) {
+                            currentGroupProxies.add(item)
+                        }
+                    } else if (!trimmed.startsWith("-")) {
+                        inGroupProxiesList = false
+                    }
+                }
+            }
+        }
+    }
+    flushGroup()
+
+    val result = mutableListOf<ProxyGroupItem>()
+    for ((gName, gType, gNodes) in rawGroups) {
+        val nodes = gNodes.ifEmpty { allProxyNames }
+        if (nodes.isNotEmpty()) {
+            result.add(
+                ProxyGroupItem(
+                    name = gName,
+                    selectedNode = nodes.first(),
+                    // ✅ 适配最新的 ProxyGroupItem / ProxyNodeItem
+                    nodes = nodes.map { ProxyNodeItem(name = it, typeLabel = "Proxy") }
+                )
+            )
+        }
+    }
+
+    if (result.isEmpty() && allProxyNames.isNotEmpty()) {
+        result.add(
+            ProxyGroupItem(
+                name = "PROXY",
+                selectedNode = allProxyNames.first(),
+                nodes = allProxyNames.map { ProxyNodeItem(name = it, typeLabel = "Proxy") }
+            )
+        )
+    }
+
+    return result
+}
+
 private fun pickYamlFileFromSystem(): File? {
     val dialog = FileDialog(null as Frame?, "选择 Clash 配置文件", FileDialog.LOAD).apply {
         filenameFilter = FilenameFilter { _, name ->
@@ -125,13 +249,17 @@ private fun pickYamlFileFromSystem(): File? {
 }
 
 @Composable
-fun ProfilesPage() {
+fun ProfilesPage(
+    onActiveProfileChanged: ((profileName: String?, configFile: File?) -> Unit)? = null
+) {
     val profiles = remember { mutableStateListOf<ProfileCardData>() }
     val coroutineScope = rememberCoroutineScope()
 
     var selectedProfileId by remember { mutableStateOf<Int?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showMenuFor by remember { mutableStateOf<Int?>(null) }
+    var editingProfileId by remember { mutableStateOf<Int?>(null) }
+    var editingYamlFile by remember { mutableStateOf<File?>(null) }
 
     // 启动时自动扫描 corecfg/profiles 下已导入的配置
     LaunchedEffect(Unit) {
@@ -155,8 +283,14 @@ fun ProfilesPage() {
                     )
                 )
             }
-            if (profiles.isNotEmpty()) {
-                selectedProfileId = profiles.first().id
+            val first = profiles.firstOrNull()
+            if (first != null) {
+                selectedProfileId = first.id
+                val f = File(first.filePath)
+                activateProfileFile(f)
+                onActiveProfileChanged?.invoke(first.name, f)
+            } else {
+                onActiveProfileChanged?.invoke(null, null)
             }
         }
     }
@@ -195,7 +329,9 @@ fun ProfilesPage() {
                         isActive = selectedProfileId == profile.id,
                         onClick = {
                             selectedProfileId = profile.id
-                            activateProfileFile(File(profile.filePath))
+                            val f = File(profile.filePath)
+                            activateProfileFile(f)
+                            onActiveProfileChanged?.invoke(profile.name, f)
                         },
                         onMenuClick = {
                             showMenuFor = profile.id
@@ -221,10 +357,11 @@ fun ProfilesPage() {
                 selectedFile.copyTo(targetFile, overwrite = true)
 
                 val newId = (profiles.maxOfOrNull { it.id } ?: 0) + 1
+                val displayName = selectedFile.nameWithoutExtension
                 profiles.add(
                     ProfileCardData(
                         id = newId,
-                        name = selectedFile.nameWithoutExtension,
+                        name = displayName,
                         filePath = targetFile.absolutePath,
                         updatedText = "刚刚导入 · 本地",
                         isRemote = false
@@ -232,6 +369,7 @@ fun ProfilesPage() {
                 )
                 selectedProfileId = newId
                 activateProfileFile(targetFile)
+                onActiveProfileChanged?.invoke(displayName, targetFile)
                 showCreateDialog = false
             },
             onImportRemote = { name, url, onResult ->
@@ -270,10 +408,11 @@ fun ProfilesPage() {
 
                     result.onSuccess { savedFile ->
                         val newId = (profiles.maxOfOrNull { it.id } ?: 0) + 1
+                        val displayName = name.trim().ifBlank { savedFile.nameWithoutExtension }
                         profiles.add(
                             ProfileCardData(
                                 id = newId,
-                                name = name.trim().ifBlank { savedFile.nameWithoutExtension },
+                                name = displayName,
                                 filePath = savedFile.absolutePath,
                                 updatedText = "刚刚更新 · 远程",
                                 isRemote = true,
@@ -282,6 +421,7 @@ fun ProfilesPage() {
                         )
                         selectedProfileId = newId
                         activateProfileFile(savedFile)
+                        onActiveProfileChanged?.invoke(displayName, savedFile)
                         onResult(true, null)
                         showCreateDialog = false
                     }.onFailure { err ->
@@ -294,33 +434,365 @@ fun ProfilesPage() {
 
     val menuProfile = profiles.firstOrNull { it.id == showMenuFor }
 
+    // 选项弹窗（编辑 / 删除）
     if (menuProfile != null) {
-        AlertDialog(
-            onDismissRequest = { showMenuFor = null },
-            title = { Text(menuProfile.name) },
-            text = { Text("确定要删除此配置文件吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        File(menuProfile.filePath).delete()
-                        profiles.removeAll { it.id == menuProfile.id }
-                        if (selectedProfileId == menuProfile.id) {
-                            val next = profiles.firstOrNull()
-                            selectedProfileId = next?.id
-                            if (next != null) activateProfileFile(File(next.filePath))
-                        }
-                        showMenuFor = null
-                    }
+        Dialog(onDismissRequest = { showMenuFor = null }) {
+            Surface(
+                modifier = Modifier
+                    .widthIn(min = 340.dp, max = 400.dp)
+                    .fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xFFE9EFFA),
+                shadowElevation = 6.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showMenuFor = null }) {
-                    Text("取消")
+                    Text(
+                        text = "选项",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color(0xFF28528A),
+                        fontWeight = FontWeight.Medium
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    showMenuFor = null
+                                    editingProfileId = menuProfile.id
+                                }
+                                .padding(horizontal = 24.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = "编辑",
+                                tint = Color(0xFF28528A),
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Text(
+                                text = "编辑",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFF28528A),
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    File(menuProfile.filePath).delete()
+                                    profiles.removeAll { it.id == menuProfile.id }
+                                    if (selectedProfileId == menuProfile.id) {
+                                        val next = profiles.firstOrNull()
+                                        selectedProfileId = next?.id
+                                        if (next != null) {
+                                            val nf = File(next.filePath)
+                                            activateProfileFile(nf)
+                                            onActiveProfileChanged?.invoke(next.name, nf)
+                                        } else {
+                                            File(resolveCoreCfgDir(), "config.yaml").delete()
+                                            onActiveProfileChanged?.invoke(null, null)
+                                        }
+                                    }
+                                    showMenuFor = null
+                                }
+                                .padding(horizontal = 24.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Delete,
+                                contentDescription = "删除",
+                                tint = Color(0xFFC62828),
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Text(
+                                text = "删除",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFFC62828),
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                 }
             }
-        )
+        }
+    }
+
+    // 编辑配置弹窗（名称 + 编辑配置文件 + 上传配置文件）
+    val editingProfile = profiles.firstOrNull { it.id == editingProfileId }
+    if (editingProfile != null) {
+        var nameInput by remember(editingProfile.id) {
+            mutableStateOf(File(editingProfile.filePath).name)
+        }
+        var replacementFile by remember(editingProfile.id) {
+            mutableStateOf<File?>(null)
+        }
+
+        Dialog(onDismissRequest = { editingProfileId = null }) {
+            Surface(
+                modifier = Modifier
+                    .widthIn(min = 380.dp, max = 440.dp)
+                    .fillMaxWidth(),
+                shape = RoundedCornerShape(26.dp),
+                color = Color(0xFFF3F6FC),
+                shadowElevation = 8.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "编辑配置",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = Color(0xFF28528A),
+                        fontWeight = FontWeight.Normal
+                    )
+
+                    TextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("名称") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color(0xFFDFE4EE),
+                            unfocusedContainerColor = Color(0xFFDFE4EE),
+                            focusedIndicatorColor = Color(0xFF28528A),
+                            unfocusedIndicatorColor = Color(0xFF5A6577)
+                        )
+                    )
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                editingProfileId = null
+                                editingYamlFile = File(editingProfile.filePath)
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(1.dp, Color(0xFF7B8494))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                tint = Color(0xFF3E4859),
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "编辑配置文件",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = Color(0xFF1F2937),
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "编辑 Clash 配置文件。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFF4B5563)
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                val picked = pickYamlFileFromSystem()
+                                if (picked != null) {
+                                    replacementFile = picked
+                                }
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(1.dp, Color(0xFF7B8494))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = null,
+                                tint = Color(0xFF3E4859),
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "上传配置文件",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = Color(0xFF1F2937),
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = replacementFile?.let { "已选择：${it.name}" } ?: "从本地上传 Clash 配置文件。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (replacementFile != null) Color(0xFF28528A) else Color(0xFF4B5563),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(48.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { editingProfileId = null }) {
+                            Text(
+                                text = "取消",
+                                color = Color(0xFF28528A)
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val idx = profiles.indexOfFirst { it.id == editingProfile.id }
+                                if (idx >= 0) {
+                                    val oldFile = File(editingProfile.filePath)
+                                    val cleanBaseName = nameInput.trim()
+                                        .removeSuffix(".yaml")
+                                        .removeSuffix(".yml")
+                                        .ifBlank { editingProfile.name }
+                                        .replace(Regex("""[\\/:*?"<>|]"""), "_")
+
+                                    val profilesDir = File(resolveCoreCfgDir(), "profiles").apply { mkdirs() }
+                                    val targetFile = File(profilesDir, "$cleanBaseName.yaml")
+
+                                    val rep = replacementFile
+                                    if (rep != null && rep.exists()) {
+                                        rep.copyTo(targetFile, overwrite = true)
+                                        if (oldFile.exists() && oldFile.canonicalPath != targetFile.canonicalPath) {
+                                            oldFile.delete()
+                                        }
+                                    } else if (oldFile.exists() && oldFile.canonicalPath != targetFile.canonicalPath) {
+                                        oldFile.copyTo(targetFile, overwrite = true)
+                                        oldFile.delete()
+                                    }
+
+                                    val updated = editingProfile.copy(
+                                        name = cleanBaseName,
+                                        filePath = targetFile.absolutePath,
+                                        updatedText = "刚刚编辑"
+                                    )
+                                    profiles[idx] = updated
+
+                                    if (selectedProfileId == updated.id) {
+                                        activateProfileFile(targetFile)
+                                        onActiveProfileChanged?.invoke(updated.name, targetFile)
+                                    }
+                                }
+                                editingProfileId = null
+                            },
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, Color(0xFF7B8494))
+                        ) {
+                            Text(
+                                text = "保存",
+                                color = Color(0xFF28528A),
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // YAML 文本编辑器弹窗
+    val yamlFileToEdit = editingYamlFile
+    if (yamlFileToEdit != null) {
+        var yamlText by remember(yamlFileToEdit.absolutePath) {
+            mutableStateOf(if (yamlFileToEdit.exists()) yamlFileToEdit.readText() else "")
+        }
+        Dialog(onDismissRequest = { editingYamlFile = null }) {
+            Surface(
+                modifier = Modifier
+                    .widthIn(min = 520.dp, max = 680.dp)
+                    .fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = Color.White,
+                shadowElevation = 8.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "编辑配置文件 - ${yamlFileToEdit.name}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color(0xFF28528A),
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    OutlinedTextField(
+                        value = yamlText,
+                        onValueChange = { yamlText = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(340.dp),
+                        textStyle = TextStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp
+                        ),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { editingYamlFile = null }) {
+                            Text("取消", color = Color(0xFF28528A))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                yamlFileToEdit.parentFile?.mkdirs()
+                                yamlFileToEdit.writeText(yamlText)
+                                val matched = profiles.firstOrNull { it.filePath == yamlFileToEdit.absolutePath }
+                                if (matched != null && selectedProfileId == matched.id) {
+                                    activateProfileFile(yamlFileToEdit)
+                                    onActiveProfileChanged?.invoke(matched.name, yamlFileToEdit)
+                                }
+                                editingYamlFile = null
+                            },
+                            shape = CircleShape
+                        ) {
+                            Text("保存配置")
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -354,6 +826,7 @@ private fun ProfileCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(104.dp)
             .clip(shape)
             .background(backgroundColor)
             .then(
@@ -520,7 +993,6 @@ private fun CreateProfileDialog(
                     fontWeight = FontWeight.Normal
                 )
 
-                // 顶部“本地 / 远程”选择项（对齐右侧白底细边框卡片风格）
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -550,7 +1022,6 @@ private fun CreateProfileDialog(
                 }
 
                 if (selectedType == ProfileSourceType.Local) {
-                    // 大号浅蓝圆角上传卡片（复刻右侧 + 号拖拽/点击区）
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()

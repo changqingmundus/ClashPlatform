@@ -66,6 +66,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import javax.imageio.ImageIO
+import com.reid.clash.main.pages.parseProxyGroupsFromYamlFile
 
 /**
  * 优先加载高清 PNG 应用图标（兼容连字符与下划线命名，未找到 PNG 时回退 .ico 最高清图层）
@@ -334,6 +335,7 @@ fun main() = application {
         val windowShape = RoundedCornerShape(10.dp)
 
         var activeMode by remember { mutableStateOf("规则") }
+        var activeProfileName by remember { mutableStateOf<String?>(null) }
         var proxyOrTrafficActive by remember { mutableStateOf(false) }
 
         // 供设置页与概览页共享的端点/端口配置与卡片运行参数
@@ -556,7 +558,22 @@ fun main() = application {
                             }
                         },
                         activeMode = activeMode,
-                        onFetchProxiesGroups = { proxiesClient.fetchGroups() },
+                        activeProfileName = activeProfileName,
+                        onActiveProfileChanged = { profileName, _ ->
+                            activeProfileName = profileName
+                            cardsRuntimeInfo = mihomoController.syncEffectiveAddressesFromConfig()
+                            externalRefsList = mihomoController.scanExternalReferences()
+                        },
+                        onFetchProxiesGroups = {
+                            val apiResult = proxiesClient.fetchGroups()
+                            val apiGroups = apiResult.getOrNull().orEmpty()
+                            if (apiGroups.isNotEmpty()) {
+                                Result.success(apiGroups)
+                            } else {
+                                val yamlGroups = parseProxyGroupsFromYamlFile()
+                                if (yamlGroups.isNotEmpty()) Result.success(yamlGroups) else apiResult
+                            }
+                        },
                         onSelectProxyNode = { groupName, nodeName ->
                             proxiesClient.selectProxy(groupName, nodeName)
                         },

@@ -26,7 +26,8 @@ fun App(
     speeds: RealtimeTrafficSpeeds = RealtimeTrafficSpeeds(),
     incomingDeltaStats: PersistentTrafficStats? = null,
     activeProfileName: String? = null,
-    activeMode: String = "规则", // 👈 就在这里声明参数
+    activeMode: String = "规则",
+    onActiveProfileChanged: ((profileName: String?, configFile: java.io.File?) -> Unit)? = null,
     activeConnectionsList: List<ActiveConnectionInfo> = emptyList(),
     externalRefsList: List<ExternalReferenceInfo> = emptyList(),
     liveConnectionsCount: Long = 0L,
@@ -51,6 +52,7 @@ fun App(
         incomingDeltaStats = incomingDeltaStats,
         activeConnectionsList = activeConnectionsList,
         activeMode = activeMode,
+        onActiveProfileChanged = onActiveProfileChanged,
         externalRefsList = externalRefsList,
         liveConnectionsCount = liveConnectionsCount,
         cardsRuntimeInfo = cardsRuntimeInfo,

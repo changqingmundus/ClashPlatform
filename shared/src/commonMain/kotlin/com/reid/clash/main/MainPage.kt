@@ -96,6 +96,7 @@ fun MainPage(
     incomingDeltaStats: PersistentTrafficStats? = null,
     activeProfileName: String? = null,
     activeMode: String = "规则",
+    onActiveProfileChanged: ((profileName: String?, configFile: java.io.File?) -> Unit)? = null,
     activeConnectionsList: List<ActiveConnectionInfo> = emptyList(),
     externalRefsList: List<ExternalReferenceInfo> = emptyList(),
     liveConnectionsCount: Long = 0L,
@@ -252,6 +253,7 @@ private fun MainPageContent(
     incomingDeltaStats: PersistentTrafficStats?,
     activeProfileName: String?,
     activeMode: String,
+    onActiveProfileChanged: ((profileName: String?, configFile: java.io.File?) -> Unit)? = null,
     activeConnectionsList: List<ActiveConnectionInfo>,
     externalRefsList: List<ExternalReferenceInfo>,
     liveConnectionsCount: Long,
@@ -306,7 +308,9 @@ private fun MainPageContent(
                         cardsRuntimeInfo = cardsRuntimeInfo
                     )
 
-                    1 -> ProfilesPage()
+                    1 -> ProfilesPage(
+                        onActiveProfileChanged = onActiveProfileChanged
+                    )
 
                     2 -> ProxiesPage(
                         refreshTriggerKey = externalCtrlListen,

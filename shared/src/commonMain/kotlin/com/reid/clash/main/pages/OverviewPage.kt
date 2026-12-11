@@ -806,10 +806,17 @@ private fun LeftOverviewColumn(
                         color = Color(0xFF26364A)
                     )
                     Spacer(Modifier.height(2.dp))
+                    val displayYamlName = activeProfileName?.let { name ->
+                        if (name.endsWith(".yaml", ignoreCase = true) || name.endsWith(".yml", ignoreCase = true)) {
+                            name
+                        } else {
+                            "$name.yaml"
+                        }
+                    }
                     Text(
                         text = if (isKernelRunning) {
-                            if (!activeProfileName.isNullOrBlank()) {
-                                "正在使用 $activeProfileName。"
+                            if (!displayYamlName.isNullOrBlank()) {
+                                "正在使用 $displayYamlName。"
                             } else {
                                 "监听器已启用。"
                             }
