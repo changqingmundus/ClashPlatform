@@ -8,11 +8,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,26 +54,27 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.awt.Desktop
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Properties
 import javax.imageio.ImageIO
 import kotlin.math.roundToInt
-import androidx.compose.runtime.saveable.rememberSaveable
 
 /**
- * 提供给【设置页】统一读写与修改的地址、端口与外部控制配置接口
+ * 提供给【设置页】与【概览页】统一读写与修改的地址、端口与外部控制配置接口
  */
 data class RuntimeEndpointConfig(
     val systemProxyAddress: String? = null,
     val tunAddress: String = "198.18.0.1/16",
     val tunAutoRoute: Boolean = true,
     val tunDnsHijack: Boolean = true,
-    val tunStrictRoute: Boolean = false,
+    val tunStrictRoute: Boolean = true,
     val dnsListenAddress: String? = null,
     val dnsIpv6: Boolean = false,
     val dnsFakeIp: Boolean = true,
@@ -93,7 +97,7 @@ data class OverviewCardsRuntimeInfo(
     val tunAddress: String = "198.18.0.1/16",
     val tunAutoRoute: Boolean = true,
     val tunDnsHijack: Boolean = true,
-    val tunStrictRoute: Boolean = false,
+    val tunStrictRoute: Boolean = true,
     val dnsListen: String = "127.0.0.1:1053",
     val dnsIpv6: Boolean = false,
     val dnsFakeIp: Boolean = true,
@@ -101,8 +105,42 @@ data class OverviewCardsRuntimeInfo(
     val httpSocksListen: String = "127.0.0.1:7890",
     val httpSocksAuthEnabled: Boolean = false,
     val externalCtrlListen: String = "127.0.0.1:9090",
-    val externalCtrlSecretEnabled: Boolean = false
+    val externalCtrlSecretEnabled: Boolean = false,
+    val externalWebUiUrl: String? = null
 )
+
+/**
+ * 结合 RuntimeEndpointConfig 与 FullAppSettings 生成实时概览卡片信息
+ */
+fun buildOverviewCardsRuntimeInfo(
+    endpoint: RuntimeEndpointConfig,
+    fullSettings: FullAppSettings? = null
+): OverviewCardsRuntimeInfo {
+    val resolvedHttpSocksListen = "${endpoint.httpSocksHost}:${endpoint.httpSocksPort ?: 7890}"
+    val resolvedExternalCtrlListen = endpoint.externalCtrlAddress?.takeIf { it.isNotBlank() }
+        ?: "${endpoint.externalCtrlHost}:${endpoint.externalCtrlPort ?: 9090}"
+    val resolvedSysProxy = endpoint.systemProxyAddress?.takeIf { it.isNotBlank() }
+        ?: resolvedHttpSocksListen
+    val resolvedAuth = endpoint.httpSocksAuthEnabled || (fullSettings?.proxyUsers?.isNotEmpty() == true)
+    val resolvedBoost = endpoint.tunStrictRoute || (fullSettings?.tunBoost == true)
+
+    return OverviewCardsRuntimeInfo(
+        systemProxyListen = resolvedSysProxy,
+        tunAddress = endpoint.tunAddress,
+        tunAutoRoute = endpoint.tunAutoRoute,
+        tunDnsHijack = endpoint.tunDnsHijack,
+        tunStrictRoute = resolvedBoost,
+        dnsListen = endpoint.dnsListenAddress?.takeIf { it.isNotBlank() } ?: "127.0.0.1:1053",
+        dnsIpv6 = endpoint.dnsIpv6,
+        dnsFakeIp = endpoint.dnsFakeIp,
+        dnsHosts = endpoint.dnsHosts,
+        httpSocksListen = resolvedHttpSocksListen,
+        httpSocksAuthEnabled = resolvedAuth,
+        externalCtrlListen = resolvedExternalCtrlListen,
+        externalCtrlSecretEnabled = !endpoint.externalCtrlSecret.isNullOrBlank(),
+        externalWebUiUrl = endpoint.externalWebUiUrl
+    )
+}
 
 /**
  * 当前活跃连接明细（域名/目标地址、进程名、代理链路与流量）
@@ -233,6 +271,15 @@ private fun isDirectChain(chainSummary: String): Boolean {
     return upper.contains("DIRECT") || chainSummary.contains("直连")
 }
 
+private fun openExternalWebUi(url: String) {
+    try {
+        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+            Desktop.getDesktop().browse(URI(url))
+        }
+    } catch (_: Exception) {
+    }
+}
+
 @Composable
 fun OverviewPage(
     onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?, listenAddress: String?) -> Unit) -> Unit)? = null,
@@ -242,6 +289,8 @@ fun OverviewPage(
     onHttpSocksToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null,
     onExternalCtrlToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null,
     onManageExternalRefs: (() -> Unit)? = null,
+    onCloseAllConnections: (() -> Unit)? = null,
+    onOpenExternalWebUi: ((url: String) -> Unit)? = null,
     onClearStats: (() -> Unit)? = null,
     speeds: RealtimeTrafficSpeeds = RealtimeTrafficSpeeds(),
     incomingDeltaStats: PersistentTrafficStats? = null,
@@ -249,11 +298,23 @@ fun OverviewPage(
     externalRefsList: List<ExternalReferenceInfo> = emptyList(),
     activeProfileName: String? = null,
     liveConnectionsCount: Long = 0L,
+    // 支持直接传入与 SettingsPage 共享的 endpointConfig / fullSettings，也兼容直接传 cardsRuntimeInfo
+    endpointConfig: RuntimeEndpointConfig? = null,
+    fullSettings: FullAppSettings? = null,
     cardsRuntimeInfo: OverviewCardsRuntimeInfo = OverviewCardsRuntimeInfo()
 ) {
+    // 合并来自 SettingsPage 的实时配置与直接传入的 cardsRuntimeInfo
+    val effectiveCardsInfo = remember(endpointConfig, fullSettings, cardsRuntimeInfo) {
+        if (endpointConfig != null) {
+            buildOverviewCardsRuntimeInfo(endpointConfig, fullSettings)
+        } else {
+            cardsRuntimeInfo
+        }
+    }
+
     var selectedMode by rememberSaveable { mutableStateOf("规则") }
     var systemProxy by rememberSaveable { mutableStateOf(false) }
-    var systemProxyListenAddress by rememberSaveable { mutableStateOf<String?>(null) }
+    var systemProxyOverrideAddr by rememberSaveable { mutableStateOf<String?>(null) }
     var tunEnabled by rememberSaveable { mutableStateOf(false) }
     var dnsEnabled by rememberSaveable { mutableStateOf(false) }
     var httpSocksEnabled by rememberSaveable { mutableStateOf(false) }
@@ -265,6 +326,13 @@ fun OverviewPage(
     var httpSocksLoading by rememberSaveable { mutableStateOf(false) }
     var externalCtrlLoading by rememberSaveable { mutableStateOf(false) }
     var showExternalRefsDialog by rememberSaveable { mutableStateOf(false) }
+
+    // 当 SettingsPage 修改了系统代理监听地址时，自动同步刷新展示地址
+    LaunchedEffect(effectiveCardsInfo.systemProxyListen) {
+        if (systemProxy && endpointConfig != null) {
+            systemProxyOverrideAddr = effectiveCardsInfo.systemProxyListen
+        }
+    }
 
     var totalStats by remember { mutableStateOf(PersistentStatsStore.load()) }
 
@@ -415,7 +483,7 @@ fun OverviewPage(
         if (!proxyLoading) {
             if (onSystemProxyToggle == null) {
                 systemProxy = targetEnabled
-                systemProxyListenAddress = if (targetEnabled) cardsRuntimeInfo.systemProxyListen else null
+                systemProxyOverrideAddr = if (targetEnabled) effectiveCardsInfo.systemProxyListen else null
                 if (!targetEnabled) {
                     connBytesSnapshot.clear()
                     computedSpeeds = RealtimeTrafficSpeeds()
@@ -425,8 +493,8 @@ fun OverviewPage(
                 onSystemProxyToggle(targetEnabled) { success, _, listenAddr ->
                     if (success) {
                         systemProxy = targetEnabled
-                        systemProxyListenAddress = if (targetEnabled) {
-                            listenAddr?.takeIf { it.isNotBlank() } ?: cardsRuntimeInfo.systemProxyListen
+                        systemProxyOverrideAddr = if (targetEnabled) {
+                            listenAddr?.takeIf { it.isNotBlank() } ?: effectiveCardsInfo.systemProxyListen
                         } else {
                             null
                         }
@@ -507,6 +575,14 @@ fun OverviewPage(
         showExternalRefsDialog = true
     }
 
+    val handleOpenWebUi: (String) -> Unit = { url ->
+        if (onOpenExternalWebUi != null) {
+            onOpenExternalWebUi(url)
+        } else {
+            openExternalWebUi(url)
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -547,9 +623,9 @@ fun OverviewPage(
                         modes = modes,
                         selectedMode = selectedMode,
                         onSelectMode = handleModeSelect,
-                        cardsRuntimeInfo = cardsRuntimeInfo,
+                        cardsRuntimeInfo = effectiveCardsInfo,
                         systemProxy = systemProxy,
-                        systemProxyListenAddress = systemProxyListenAddress,
+                        systemProxyListenAddress = systemProxyOverrideAddr,
                         onSystemProxyChange = handleSystemProxyChange,
                         proxyLoading = proxyLoading,
                         tunEnabled = tunEnabled,
@@ -564,6 +640,7 @@ fun OverviewPage(
                         externalCtrlEnabled = externalCtrlEnabled,
                         externalCtrlLoading = externalCtrlLoading,
                         onExternalCtrlChange = handleExternalCtrlChange,
+                        onOpenWebUi = handleOpenWebUi,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -584,9 +661,9 @@ fun OverviewPage(
                     modes = modes,
                     selectedMode = selectedMode,
                     onSelectMode = handleModeSelect,
-                    cardsRuntimeInfo = cardsRuntimeInfo,
+                    cardsRuntimeInfo = effectiveCardsInfo,
                     systemProxy = systemProxy,
-                    systemProxyListenAddress = systemProxyListenAddress,
+                    systemProxyListenAddress = systemProxyOverrideAddr,
                     onSystemProxyChange = handleSystemProxyChange,
                     proxyLoading = proxyLoading,
                     tunEnabled = tunEnabled,
@@ -601,6 +678,7 @@ fun OverviewPage(
                     externalCtrlEnabled = externalCtrlEnabled,
                     externalCtrlLoading = externalCtrlLoading,
                     onExternalCtrlChange = handleExternalCtrlChange,
+                    onOpenWebUi = handleOpenWebUi,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -610,6 +688,7 @@ fun OverviewPage(
     if (showExternalRefsDialog) {
         AlertDialog(
             onDismissRequest = { showExternalRefsDialog = false },
+            shape = RoundedCornerShape(24.dp),
             containerColor = Color(0xFFF8FAFC),
             title = {
                 Text(
@@ -623,6 +702,7 @@ fun OverviewPage(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = 420.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -642,7 +722,7 @@ fun OverviewPage(
                         } else {
                             externalRefsList.forEach { ref ->
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     color = Color(0xFFD8E5FA),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -671,12 +751,32 @@ fun OverviewPage(
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "当前活跃连接与域名/进程（${activeConnectionsList.size}）",
-                            color = Color(0xFF28558D),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "当前活跃连接与域名/进程（${activeConnectionsList.size}）",
+                                color = Color(0xFF28558D),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (activeConnectionsList.isNotEmpty() && onCloseAllConnections != null) {
+                                TextButton(
+                                    onClick = onCloseAllConnections,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "断开全部",
+                                        color = Color(0xFF28558D),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
                         if (activeConnectionsList.isEmpty()) {
                             Text(
                                 text = if (isKernelRunning) "暂无活跃连接" else "内核未启动，暂无连接记录",
@@ -686,7 +786,7 @@ fun OverviewPage(
                         } else {
                             activeConnectionsList.forEach { conn ->
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     color = Color(0xFFEEF1FA),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -723,7 +823,7 @@ fun OverviewPage(
             },
             confirmButton = {
                 TextButton(onClick = { showExternalRefsDialog = false }) {
-                    Text("关闭", color = Color(0xFF28558D))
+                    Text("关闭", color = Color(0xFF28558D), fontWeight = FontWeight.SemiBold)
                 }
             }
         )
@@ -932,6 +1032,7 @@ private fun RightOverviewColumn(
     externalCtrlEnabled: Boolean,
     externalCtrlLoading: Boolean,
     onExternalCtrlChange: (Boolean) -> Unit,
+    onOpenWebUi: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -1007,7 +1108,7 @@ private fun RightOverviewColumn(
                     "地址" to cardsRuntimeInfo.tunAddress,
                     "自动路由" to if (cardsRuntimeInfo.tunAutoRoute) "已启用" else "已禁用",
                     "DNS 劫持" to if (cardsRuntimeInfo.tunDnsHijack) "已启用" else "已禁用",
-                    "增强" to if (cardsRuntimeInfo.tunStrictRoute) "已启用" else "不支持"
+                    "增强" to if (cardsRuntimeInfo.tunStrictRoute) "已启用" else "已禁用"
                 )
             } else {
                 emptyList()
@@ -1046,6 +1147,9 @@ private fun RightOverviewColumn(
             }
         )
 
+        val resolvedWebUiTarget = cardsRuntimeInfo.externalWebUiUrl?.takeIf { it.isNotBlank() }
+            ?: "http://${cardsRuntimeInfo.externalCtrlListen}/ui"
+
         OverviewSwitchCard(
             title = "外部控制",
             checked = externalCtrlEnabled,
@@ -1058,7 +1162,9 @@ private fun RightOverviewColumn(
                 )
             } else {
                 emptyList()
-            }
+            },
+            actionLabel = if (externalCtrlEnabled) "打开控制面板" else null,
+            onActionClick = { onOpenWebUi(resolvedWebUiTarget) }
         )
     }
 }
@@ -1249,9 +1355,6 @@ private fun CheckCircleIcon(
     }
 }
 
-/**
- * 空闲状态实心三角形感叹号图标（还原参考图样式）
- */
 @Composable
 private fun WarningTriangleIcon(
     tint: Color,
@@ -1330,7 +1433,9 @@ private fun OverviewSwitchCard(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
-    detailPairs: List<Pair<String, String>> = emptyList()
+    detailPairs: List<Pair<String, String>> = emptyList(),
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1387,6 +1492,28 @@ private fun OverviewSwitchCard(
                         if (rowPairs.size == 1) {
                             Spacer(modifier = Modifier.weight(1f))
                         }
+                    }
+                }
+            }
+
+            if (checked && !actionLabel.isNullOrBlank() && onActionClick != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Button(
+                        onClick = onActionClick,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF28558D),
+                            contentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = actionLabel,
+                            style = MaterialTheme.typography.labelMedium
+                        )
                     }
                 }
             }

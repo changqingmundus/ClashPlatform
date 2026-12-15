@@ -9,6 +9,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,7 +46,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.reid.clash.main.pages.ActiveConnectionInfo
+import com.reid.clash.main.pages.AppThemeMode
 import com.reid.clash.main.pages.ExternalReferenceInfo
+import com.reid.clash.main.pages.FullAppSettings
 import com.reid.clash.main.pages.OverviewCardsRuntimeInfo
 import com.reid.clash.main.pages.OverviewPage
 import com.reid.clash.main.pages.PersistentTrafficStats
@@ -77,9 +81,28 @@ private val ClashLightColorScheme =
         outlineVariant = Color(0xFFE2E8F0)
     )
 
+private val ClashDarkColorScheme =
+    darkColorScheme(
+        primary = Color(0xFF93C5FD),
+        onPrimary = Color(0xFF0E2647),
+        primaryContainer = Color(0xFF1E3A5F),
+        onPrimaryContainer = Color(0xFFD9E6FA),
+        secondaryContainer = Color(0xFF1E293B),
+        onSecondaryContainer = Color(0xFFE2E8F0),
+        background = Color(0xFF0F172A),
+        onBackground = Color(0xFFF8FAFC),
+        surface = Color(0xFF1E293B),
+        onSurface = Color(0xFFF8FAFC),
+        outlineVariant = Color(0xFF334155)
+    )
+
 @Composable
-fun ClashTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = ClashLightColorScheme, content = content)
+fun ClashTheme(
+    isDarkTheme: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    val scheme = if (isDarkTheme) ClashDarkColorScheme else ClashLightColorScheme
+    MaterialTheme(colorScheme = scheme, content = content)
 }
 
 @Composable
@@ -103,6 +126,12 @@ fun MainPage(
     cardsRuntimeInfo: OverviewCardsRuntimeInfo = OverviewCardsRuntimeInfo(),
     endpointConfig: RuntimeEndpointConfig = RuntimeEndpointConfig(),
     onSaveEndpointConfig: ((RuntimeEndpointConfig) -> Unit)? = null,
+    fullSettings: FullAppSettings = FullAppSettings(),
+    onFullSettingsChange: ((FullAppSettings) -> Unit)? = null,
+    onAutoStartChange: ((enabled: Boolean, onDone: (success: Boolean) -> Unit) -> Unit)? = null,
+    onCreateBugReport: ((encrypt: Boolean, onDone: (success: Boolean, outputPathOrMsg: String) -> Unit) -> Unit)? = null,
+    onCheckUpdate: ((onResult: (hasUpdate: Boolean, latestVersion: String, releaseNotes: String) -> Unit) -> Unit)? = null,
+    onOpenDataDirectory: (() -> Unit)? = null,
     externalCtrlListen: String = "",
     onFetchProxiesGroups: (suspend () -> Result<List<ProxyGroupItem>>)? = null,
     onSelectProxyNode: (suspend (groupName: String, nodeName: String) -> Result<Unit>)? = null,
@@ -112,10 +141,19 @@ fun MainPage(
     val destinations = MainDestination.entries
     val effectiveCtrlListen = externalCtrlListen.ifBlank { cardsRuntimeInfo.externalCtrlListen }
 
+    val systemDark = isSystemInDarkTheme()
+    val isDarkTheme = when (fullSettings.themeMode) {
+        AppThemeMode.FOLLOW_SYSTEM -> systemDark
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+    }
+
+    val navContainerColor = if (isDarkTheme) Color(0xFF162032) else Color(0xFFF3F6FA)
+
     // 状态保存器：切换页面不丢失状态
     val saveableStateHolder = rememberSaveableStateHolder()
 
-    ClashTheme {
+    ClashTheme(isDarkTheme = isDarkTheme) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             // 关键：判断是否为大屏（电脑端）
             val wideLayout = maxWidth >= 700.dp
@@ -123,7 +161,7 @@ fun MainPage(
             if (wideLayout) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     NavigationRail(
-                        containerColor = Color(0xFFF3F6FA),
+                        containerColor = navContainerColor,
                         contentColor = MaterialTheme.colorScheme.onSurface
                     ) {
                         Spacer(Modifier.weight(1f))
@@ -152,7 +190,7 @@ fun MainPage(
                         MainPageContent(
                             saveableStateHolder = saveableStateHolder,
                             selectedIndex = selectedDestination,
-                            isWideLayout = true, // 👈 传入大屏标识
+                            isWideLayout = true,
                             onSystemProxyToggle = onSystemProxyToggle,
                             onModeChange = onModeChange,
                             onTunToggle = onTunToggle,
@@ -165,12 +203,19 @@ fun MainPage(
                             incomingDeltaStats = incomingDeltaStats,
                             activeProfileName = activeProfileName,
                             activeMode = activeMode,
+                            onActiveProfileChanged = onActiveProfileChanged,
                             activeConnectionsList = activeConnectionsList,
                             externalRefsList = externalRefsList,
                             liveConnectionsCount = liveConnectionsCount,
                             cardsRuntimeInfo = cardsRuntimeInfo,
                             endpointConfig = endpointConfig,
                             onSaveEndpointConfig = onSaveEndpointConfig,
+                            fullSettings = fullSettings,
+                            onFullSettingsChange = onFullSettingsChange,
+                            onAutoStartChange = onAutoStartChange,
+                            onCreateBugReport = onCreateBugReport,
+                            onCheckUpdate = onCheckUpdate,
+                            onOpenDataDirectory = onOpenDataDirectory,
                             externalCtrlListen = effectiveCtrlListen,
                             onFetchProxiesGroups = onFetchProxiesGroups,
                             onSelectProxyNode = onSelectProxyNode,
@@ -184,7 +229,7 @@ fun MainPage(
                         MainPageContent(
                             saveableStateHolder = saveableStateHolder,
                             selectedIndex = selectedDestination,
-                            isWideLayout = false, // 👈 传入小屏标识
+                            isWideLayout = false,
                             onSystemProxyToggle = onSystemProxyToggle,
                             onModeChange = onModeChange,
                             onTunToggle = onTunToggle,
@@ -197,12 +242,19 @@ fun MainPage(
                             incomingDeltaStats = incomingDeltaStats,
                             activeProfileName = activeProfileName,
                             activeMode = activeMode,
+                            onActiveProfileChanged = onActiveProfileChanged,
                             activeConnectionsList = activeConnectionsList,
                             externalRefsList = externalRefsList,
                             liveConnectionsCount = liveConnectionsCount,
                             cardsRuntimeInfo = cardsRuntimeInfo,
                             endpointConfig = endpointConfig,
                             onSaveEndpointConfig = onSaveEndpointConfig,
+                            fullSettings = fullSettings,
+                            onFullSettingsChange = onFullSettingsChange,
+                            onAutoStartChange = onAutoStartChange,
+                            onCreateBugReport = onCreateBugReport,
+                            onCheckUpdate = onCheckUpdate,
+                            onOpenDataDirectory = onOpenDataDirectory,
                             externalCtrlListen = effectiveCtrlListen,
                             onFetchProxiesGroups = onFetchProxiesGroups,
                             onSelectProxyNode = onSelectProxyNode,
@@ -211,7 +263,7 @@ fun MainPage(
                     }
 
                     NavigationBar(
-                        containerColor = Color(0xFFF3F6FA),
+                        containerColor = navContainerColor,
                         tonalElevation = NavigationBarDefaults.Elevation
                     ) {
                         destinations.forEachIndexed { index, item ->
@@ -240,7 +292,7 @@ fun MainPage(
 private fun MainPageContent(
     saveableStateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
     selectedIndex: Int,
-    isWideLayout: Boolean, // 👈 新增参数：判断是否为宽屏
+    isWideLayout: Boolean,
     onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?, listenAddress: String?) -> Unit) -> Unit)?,
     onModeChange: ((mode: String, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,
     onTunToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,
@@ -260,6 +312,12 @@ private fun MainPageContent(
     cardsRuntimeInfo: OverviewCardsRuntimeInfo,
     endpointConfig: RuntimeEndpointConfig,
     onSaveEndpointConfig: ((RuntimeEndpointConfig) -> Unit)?,
+    fullSettings: FullAppSettings,
+    onFullSettingsChange: ((FullAppSettings) -> Unit)?,
+    onAutoStartChange: ((enabled: Boolean, onDone: (success: Boolean) -> Unit) -> Unit)?,
+    onCreateBugReport: ((encrypt: Boolean, onDone: (success: Boolean, outputPathOrMsg: String) -> Unit) -> Unit)?,
+    onCheckUpdate: ((onResult: (hasUpdate: Boolean, latestVersion: String, releaseNotes: String) -> Unit) -> Unit)?,
+    onOpenDataDirectory: (() -> Unit)?,
     externalCtrlListen: String,
     onFetchProxiesGroups: (suspend () -> Result<List<ProxyGroupItem>>)?,
     onSelectProxyNode: (suspend (groupName: String, nodeName: String) -> Result<Unit>)?,
@@ -270,15 +328,13 @@ private fun MainPageContent(
         label = "AdaptivePageTransition",
         transitionSpec = {
             val direction = if (targetState > initialState) 1 else -1
-            
+
             if (isWideLayout) {
-                // 👈 宽屏（导航栏在左侧）：垂直上下滚动，类似从下方弹入
                 (slideInVertically(animationSpec = tween(350)) { fullHeight -> direction * fullHeight / 2 } +
                         fadeIn(animationSpec = tween(300))) togetherWith
                         (slideOutVertically(animationSpec = tween(350)) { fullHeight -> -direction * fullHeight / 2 } +
                                 fadeOut(animationSpec = tween(250)))
             } else {
-                // 👈 窄屏（导航栏在底部）：水平左右滚动，类似手机 App
                 (slideInHorizontally(animationSpec = tween(350)) { fullWidth -> direction * fullWidth / 2 } +
                         fadeIn(animationSpec = tween(300))) togetherWith
                         (slideOutHorizontally(animationSpec = tween(350)) { fullWidth -> -direction * fullWidth / 2 } +
@@ -305,6 +361,8 @@ private fun MainPageContent(
                         activeConnectionsList = activeConnectionsList,
                         externalRefsList = externalRefsList,
                         liveConnectionsCount = liveConnectionsCount,
+                        endpointConfig = endpointConfig,
+                        fullSettings = fullSettings,
                         cardsRuntimeInfo = cardsRuntimeInfo
                     )
 
@@ -323,7 +381,13 @@ private fun MainPageContent(
 
                     3 -> SettingsPage(
                         endpointConfig = endpointConfig,
-                        onSaveEndpointConfig = onSaveEndpointConfig
+                        onSaveEndpointConfig = onSaveEndpointConfig,
+                        fullSettings = fullSettings,
+                        onFullSettingsChange = onFullSettingsChange,
+                        onAutoStartChange = onAutoStartChange,
+                        onCreateBugReport = onCreateBugReport,
+                        onCheckUpdate = onCheckUpdate,
+                        onOpenDataDirectory = onOpenDataDirectory
                     )
                 }
             }

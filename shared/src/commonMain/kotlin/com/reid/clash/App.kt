@@ -1,11 +1,11 @@
 package com.reid.clash
 
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.tooling.preview.Preview
 import com.reid.clash.main.MainPage
 import com.reid.clash.main.pages.ActiveConnectionInfo
 import com.reid.clash.main.pages.ExternalReferenceInfo
+import com.reid.clash.main.pages.FullAppSettings
 import com.reid.clash.main.pages.OverviewCardsRuntimeInfo
 import com.reid.clash.main.pages.PersistentTrafficStats
 import com.reid.clash.main.pages.ProxyGroupItem
@@ -34,6 +34,12 @@ fun App(
     cardsRuntimeInfo: OverviewCardsRuntimeInfo = OverviewCardsRuntimeInfo(),
     endpointConfig: RuntimeEndpointConfig = RuntimeEndpointConfig(),
     onSaveEndpointConfig: ((RuntimeEndpointConfig) -> Unit)? = null,
+    fullSettings: FullAppSettings = FullAppSettings(),
+    onFullSettingsChange: ((FullAppSettings) -> Unit)? = null,
+    onAutoStartChange: ((enabled: Boolean, onDone: (success: Boolean) -> Unit) -> Unit)? = null,
+    onCreateBugReport: ((encrypt: Boolean, onDone: (success: Boolean, outputPathOrMsg: String) -> Unit) -> Unit)? = null,
+    onCheckUpdate: ((onResult: (hasUpdate: Boolean, latestVersion: String, releaseNotes: String) -> Unit) -> Unit)? = null,
+    onOpenDataDirectory: (() -> Unit)? = null,
     externalCtrlListen: String = "",
     onFetchProxiesGroups: (suspend () -> Result<List<ProxyGroupItem>>)? = null,
     onSelectProxyNode: (suspend (groupName: String, nodeName: String) -> Result<Unit>)? = null,
@@ -58,6 +64,12 @@ fun App(
         cardsRuntimeInfo = cardsRuntimeInfo,
         endpointConfig = endpointConfig,
         onSaveEndpointConfig = onSaveEndpointConfig,
+        fullSettings = fullSettings,
+        onFullSettingsChange = onFullSettingsChange,
+        onAutoStartChange = onAutoStartChange,
+        onCreateBugReport = onCreateBugReport,
+        onCheckUpdate = onCheckUpdate,
+        onOpenDataDirectory = onOpenDataDirectory,
         onFetchProxiesGroups = onFetchProxiesGroups,
         onSelectProxyNode = onSelectProxyNode,
         onTestProxyGroupDelay = onTestProxyGroupDelay

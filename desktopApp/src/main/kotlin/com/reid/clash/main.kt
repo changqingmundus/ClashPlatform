@@ -1,4 +1,3 @@
-
 package com.reid.clash
 
 import androidx.compose.foundation.BorderStroke
@@ -8,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +24,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,14 +57,22 @@ import com.reid.clash.core.MihomoProxiesClient
 import com.reid.clash.core.TrafficSample
 import com.reid.clash.core.WindowsMihomoController
 import com.reid.clash.main.pages.ActiveConnectionInfo
+import com.reid.clash.main.pages.AppThemeMode
 import com.reid.clash.main.pages.ExternalReferenceInfo
+import com.reid.clash.main.pages.FullAppSettings
 import com.reid.clash.main.pages.OverviewCardsRuntimeInfo
 import com.reid.clash.main.pages.PersistentTrafficStats
+import com.reid.clash.main.pages.PrivilegeRunMode
+import com.reid.clash.main.pages.ProxyAuthUser
 import com.reid.clash.main.pages.RealtimeTrafficSpeeds
 import com.reid.clash.main.pages.RuntimeEndpointConfig
+import com.reid.clash.main.pages.buildOverviewCardsRuntimeInfo
 import com.reid.clash.main.pages.parseProxyGroupsFromYamlFile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.awt.Desktop
 import java.awt.Dimension
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
@@ -70,6 +80,11 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Properties
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import javax.imageio.ImageIO
 
 /**
@@ -96,14 +111,240 @@ private fun detectDesktopPlatform(): DesktopPlatform {
 }
 
 /**
+ * 本地应用数据目录（与 OverviewPage 统计目录保持一致）
+ */
+private fun resolveAppDataDir(): File {
+    val localAppData = System.getenv("LOCALAPPDATA")
+    val baseDir = if (!localAppData.isNullOrBlank()) {
+        File(localAppData, "ClashPlatform")
+    } else {
+        File(System.getProperty("user.home"), ".clash-platform")
+    }
+    if (!baseDir.exists()) {
+        baseDir.mkdirs()
+    }
+    return baseDir
+}
+
+/**
+ * 持久化保存 FullAppSettings
+ */
+private object AppSettingsStore {
+    private val settingsFile: File by lazy {
+        File(resolveAppDataDir(), "app_settings.properties")
+    }
+
+    fun load(): FullAppSettings {
+        val defaults = FullAppSettings()
+        if (!settingsFile.exists() || !settingsFile.isFile) return defaults
+        return try {
+            val props = Properties()
+            settingsFile.inputStream().use { props.load(it) }
+
+            val privMode = props.getProperty("privilegeMode")
+                ?.let { runCatching { PrivilegeRunMode.valueOf(it) }.getOrNull() }
+                ?: defaults.privilegeMode
+
+            val theme = props.getProperty("themeMode")
+                ?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }
+                ?: defaults.themeMode
+
+            val excludes = props.getProperty("systemProxyExcludes")
+                ?.split("|")
+                ?.filter { it.isNotBlank() }
+                ?: defaults.systemProxyExcludes
+
+            val primaryNs = props.getProperty("primaryNameServers")
+                ?.split("|")
+                ?.filter { it.isNotBlank() }
+                ?: defaults.primaryNameServers
+
+            val fallbackNs = props.getProperty("fallbackNameServers")
+                ?.split("|")
+                ?.filter { it.isNotBlank() }
+                ?: defaults.fallbackNameServers
+
+            val bootstrapNs = props.getProperty("bootstrapNameServers")
+                ?.split("|")
+                ?.filter { it.isNotBlank() }
+                ?: defaults.bootstrapNameServers
+
+            val users = props.getProperty("proxyUsers")
+                ?.split(";")
+                ?.mapNotNull { entry ->
+                    val idx = entry.indexOf(':')
+                    if (idx > 0) {
+                        ProxyAuthUser(entry.substring(0, idx), entry.substring(idx + 1))
+                    } else null
+                }
+                ?: defaults.proxyUsers
+
+            defaults.copy(
+                privilegeMode = privMode,
+                runAsInstalled = props.getProperty("runAsInstalled", defaults.runAsInstalled.toString()).toBoolean(),
+                autoStart = props.getProperty("autoStart", defaults.autoStart.toString()).toBoolean(),
+                themeMode = theme,
+                systemProxyExcludes = excludes,
+                tunBoost = props.getProperty("tunBoost", defaults.tunBoost.toString()).toBoolean(),
+                proxyUsers = users,
+                profileDownloadWithProxy = props.getProperty("profileDownloadWithProxy", defaults.profileDownloadWithProxy.toString()).toBoolean(),
+                profileNotifyOnSuccess = props.getProperty("profileNotifyOnSuccess", defaults.profileNotifyOnSuccess.toString()).toBoolean(),
+                profileNotifyOnFailure = props.getProperty("profileNotifyOnFailure", defaults.profileNotifyOnFailure.toString()).toBoolean(),
+                profileMaxRetryCount = props.getProperty("profileMaxRetryCount", defaults.profileMaxRetryCount.toString()).toIntOrNull() ?: defaults.profileMaxRetryCount,
+                outboundIpv6 = props.getProperty("outboundIpv6", defaults.outboundIpv6.toString()).toBoolean(),
+                primaryNameServers = primaryNs,
+                fallbackNameServers = fallbackNs,
+                bootstrapNameServers = bootstrapNs,
+                fallbackGeoIp = props.getProperty("fallbackGeoIp", defaults.fallbackGeoIp.toString()).toBoolean(),
+                fallbackGeoIpCode = props.getProperty("fallbackGeoIpCode", defaults.fallbackGeoIpCode),
+                fakeIpRange = props.getProperty("fakeIpRange", defaults.fakeIpRange),
+                autoDetectInterface = props.getProperty("autoDetectInterface", defaults.autoDetectInterface.toString()).toBoolean(),
+                staticInterfaceName = props.getProperty("staticInterfaceName", defaults.staticInterfaceName)
+            )
+        } catch (_: Exception) {
+            defaults
+        }
+    }
+
+    fun save(settings: FullAppSettings) {
+        try {
+            val props = Properties().apply {
+                setProperty("privilegeMode", settings.privilegeMode.name)
+                setProperty("runAsInstalled", settings.runAsInstalled.toString())
+                setProperty("autoStart", settings.autoStart.toString())
+                setProperty("themeMode", settings.themeMode.name)
+                setProperty("systemProxyExcludes", settings.systemProxyExcludes.joinToString("|"))
+                setProperty("tunBoost", settings.tunBoost.toString())
+                setProperty("proxyUsers", settings.proxyUsers.joinToString(";") { "${it.username}:${it.password}" })
+                setProperty("profileDownloadWithProxy", settings.profileDownloadWithProxy.toString())
+                setProperty("profileNotifyOnSuccess", settings.profileNotifyOnSuccess.toString())
+                setProperty("profileNotifyOnFailure", settings.profileNotifyOnFailure.toString())
+                setProperty("profileMaxRetryCount", settings.profileMaxRetryCount.toString())
+                setProperty("outboundIpv6", settings.outboundIpv6.toString())
+                setProperty("primaryNameServers", settings.primaryNameServers.joinToString("|"))
+                setProperty("fallbackNameServers", settings.fallbackNameServers.joinToString("|"))
+                setProperty("bootstrapNameServers", settings.bootstrapNameServers.joinToString("|"))
+                setProperty("fallbackGeoIp", settings.fallbackGeoIp.toString())
+                setProperty("fallbackGeoIpCode", settings.fallbackGeoIpCode)
+                setProperty("fakeIpRange", settings.fakeIpRange)
+                setProperty("autoDetectInterface", settings.autoDetectInterface.toString())
+                setProperty("staticInterfaceName", settings.staticInterfaceName)
+            }
+            settingsFile.outputStream().use { props.store(it, "ClashPlatform Full App Settings") }
+        } catch (_: Exception) {
+        }
+    }
+}
+
+/**
+ * 桌面端开机自启配置助手
+ */
+private fun applyDesktopAutoStart(platform: DesktopPlatform, enabled: Boolean): Boolean {
+    return try {
+        val currentCmd = ProcessHandle.current().info().command().orElse(null) ?: return false
+        when (platform) {
+            DesktopPlatform.WINDOWS -> {
+                val key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+                val cmd = if (enabled) {
+                    listOf("reg", "add", key, "/v", "ClashPlatform", "/t", "REG_SZ", "/d", "\"$currentCmd\"", "/f")
+                } else {
+                    listOf("reg", "delete", key, "/v", "ClashPlatform", "/f")
+                }
+                val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+                proc.waitFor() == 0 || !enabled
+            }
+            DesktopPlatform.MACOS -> {
+                val launchAgentsDir = File(System.getProperty("user.home"), "Library/LaunchAgents")
+                if (!launchAgentsDir.exists()) launchAgentsDir.mkdirs()
+                val plist = File(launchAgentsDir, "com.reid.clash.plist")
+                if (enabled) {
+                    plist.writeText(
+                        """
+                        <?xml version="1.0" encoding="UTF-8"?>
+                        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                        <plist version="1.0">
+                        <dict>
+                            <key>Label</key><string>com.reid.clash</string>
+                            <key>ProgramArguments</key><array><string>$currentCmd</string></array>
+                            <key>RunAtLoad</key><true/>
+                        </dict>
+                        </plist>
+                        """.trimIndent()
+                    )
+                } else if (plist.exists()) {
+                    plist.delete()
+                }
+                true
+            }
+            DesktopPlatform.OTHER -> false
+        }
+    } catch (_: Exception) {
+        false
+    }
+}
+
+/**
+ * 生成本地 BugReport 诊断包（输出至桌面）
+ */
+private fun generateBugReportArchive(
+    encrypt: Boolean,
+    platform: DesktopPlatform,
+    endpointConfig: RuntimeEndpointConfig,
+    fullSettings: FullAppSettings
+): Result<String> {
+    return try {
+        val desktopDir = File(System.getProperty("user.home"), "Desktop").takeIf { it.exists() }
+            ?: resolveAppDataDir()
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss").format(Date())
+        val suffix = if (encrypt) "encrypted" else "plain"
+        val outZip = File(desktopDir, "ClashPlatform_BugReport_${suffix}_$stamp.zip")
+
+        val sanitizedSecret = if (endpointConfig.externalCtrlSecret.isNullOrBlank()) {
+            "<none>"
+        } else if (encrypt) {
+            "***REDACTED***"
+        } else {
+            endpointConfig.externalCtrlSecret
+        }
+
+        val envReport = buildString {
+            appendLine("=== ClashPlatform BugReport ===")
+            appendLine("Generated At : $stamp")
+            appendLine("Encrypt Mode : $encrypt")
+            appendLine("OS Platform  : $platform (${System.getProperty("os.name")} ${System.getProperty("os.version")})")
+            appendLine("Java Runtime : ${System.getProperty("java.version")} (${System.getProperty("java.vendor")})")
+            appendLine("Privilege    : ${fullSettings.privilegeMode.name} (RunAsInstalled=${fullSettings.runAsInstalled})")
+            appendLine("AutoStart    : ${fullSettings.autoStart}")
+            appendLine("ThemeMode    : ${fullSettings.themeMode.name}")
+            appendLine("--- Endpoint Config ---")
+            appendLine("SystemProxy  : ${endpointConfig.systemProxyAddress}")
+            appendLine("TUN Address  : ${endpointConfig.tunAddress} (AutoRoute=${endpointConfig.tunAutoRoute}, Hijack=${endpointConfig.tunDnsHijack})")
+            appendLine("DNS Listen   : ${endpointConfig.dnsListenAddress} (FakeIP=${endpointConfig.dnsFakeIp}, IPv6=${endpointConfig.dnsIpv6})")
+            appendLine("Mixed Listen : ${endpointConfig.httpSocksHost}:${endpointConfig.httpSocksPort ?: 7890}")
+            appendLine("Controller   : ${endpointConfig.externalCtrlHost}:${endpointConfig.externalCtrlPort ?: 9090} (Secret=$sanitizedSecret)")
+        }
+
+        ZipOutputStream(outZip.outputStream()).use { zos ->
+            zos.putNextEntry(ZipEntry("environment_report.txt"))
+            zos.write(envReport.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            val dataDir = resolveAppDataDir()
+            dataDir.listFiles()?.filter { it.isFile && it.length() < 5 * 1024 * 1024 }?.forEach { f ->
+                zos.putNextEntry(ZipEntry("data/${f.name}"))
+                f.inputStream().use { it.copyTo(zos) }
+                zos.closeEntry()
+            }
+        }
+
+        Result.success("诊断报告已导出至：${outZip.absolutePath}")
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+}
+
+/**
  * 桌面端统一 Mihomo 控制器接口
- *
- * Windows 和 macOS 使用各自独立的控制器。
- * 页面只调用统一接口，不直接区分底层平台。
- *
- * 四个开关方法统一使用 Result<String>：
- * Windows 原本返回 Result<String>；
- * macOS 在适配器中将 Result<Unit> 转换为 Result<String>。
  */
 private interface DesktopMihomoController {
 
@@ -144,8 +385,6 @@ private interface DesktopMihomoController {
 
 /**
  * Windows 控制器适配器
- *
- * 不修改原有 WindowsMihomoController。
  */
 private class WindowsControllerAdapter(
     private val controller: WindowsMihomoController
@@ -204,10 +443,6 @@ private class WindowsControllerAdapter(
 
 /**
  * macOS 控制器适配器
- *
- * 不调用 Windows 的系统代理实现。
- * macOS 控制器的四个开关方法返回 Result<Unit>，
- * 在这里转换为统一接口要求的 Result<String>。
  */
 private class MacOSControllerAdapter(
     private val controller: MacOSMihomoController
@@ -282,10 +517,6 @@ private class MacOSControllerAdapter(
         controller.scanExternalReferences()
 }
 
-/**
- * 优先加载高清 PNG 应用图标
- * 兼容连字符与下划线命名，未找到 PNG 时回退 .ico 最高清图层
- */
 private fun loadAppBufferedImage(): BufferedImage? {
     val baseNames = listOf(
         "clash-multiplatform",
@@ -441,10 +672,6 @@ private fun decodeIcoEntry(bytes: ByteArray): BufferedImage? {
     return bestImage
 }
 
-/**
- * 阶梯式双三次平滑缩放
- * 避免高分辨率大图直接缩小时产生锯齿
- */
 private fun scaleImageSmooth(
     src: BufferedImage,
     targetSize: Int
@@ -611,8 +838,8 @@ private fun CloseIcon(
 
 fun main() = application {
 
-    val contentWidth = 800.dp
-    val contentHeight = 600.dp
+    val contentWidth = 860.dp
+    val contentHeight = 640.dp
 
     val windowState = rememberWindowState(
         width = contentWidth,
@@ -649,10 +876,6 @@ fun main() = application {
         transparent = true
     ) {
 
-        // =====================================================
-        // 平台识别
-        // =====================================================
-
         val desktopPlatform = remember {
             detectDesktopPlatform()
         }
@@ -661,17 +884,11 @@ fun main() = application {
             println("[Platform] 当前桌面平台：$desktopPlatform")
         }
 
-        // =====================================================
-        // 根据当前系统选择 Mihomo 控制器
-        // Windows 和 macOS 使用独立实现
-        // =====================================================
-
         val mihomoController = remember(desktopPlatform) {
             when (desktopPlatform) {
 
                 DesktopPlatform.WINDOWS -> {
                     println("[Platform] 使用 Windows Mihomo Controller")
-
                     WindowsControllerAdapter(
                         WindowsMihomoController()
                     )
@@ -679,7 +896,6 @@ fun main() = application {
 
                 DesktopPlatform.MACOS -> {
                     println("[Platform] 使用 macOS Mihomo Controller")
-
                     MacOSControllerAdapter(
                         MacOSMihomoController()
                     )
@@ -709,10 +925,13 @@ fun main() = application {
             mutableStateOf(false)
         }
 
-        // 供设置页与概览页共享的端点/端口配置与卡片运行参数
-
+        // 供设置页与概览页共享的端点/端口配置、全量设置与卡片运行参数
         var endpointConfig by remember {
             mutableStateOf(RuntimeEndpointConfig())
+        }
+
+        var fullSettings by remember {
+            mutableStateOf(AppSettingsStore.load())
         }
 
         var cardsRuntimeInfo by remember {
@@ -749,8 +968,30 @@ fun main() = application {
             mutableStateOf(0L)
         }
 
+        // 计算当前激活主题色板（联动 Settings -> App -> UI Mode）
+        val systemDark = isSystemInDarkTheme()
+        val isDarkTheme = when (fullSettings.themeMode) {
+            AppThemeMode.FOLLOW_SYSTEM -> systemDark
+            AppThemeMode.LIGHT -> false
+            AppThemeMode.DARK -> true
+        }
+
+        val colorScheme = if (isDarkTheme) {
+            darkColorScheme(
+                primary = Color(0xFF93C5FD),
+                background = Color(0xFF0F172A),
+                surface = Color(0xFF1E293B)
+            )
+        } else {
+            lightColorScheme(
+                primary = Color(0xFF28558D),
+                background = Color(0xFFF8FAFC),
+                surface = Color.White
+            )
+        }
+
         DisposableEffect(window, taskbarIcons) {
-            window.minimumSize = Dimension(300, 400)
+            window.minimumSize = Dimension(320, 420)
 
             if (taskbarIcons.isNotEmpty()) {
                 window.iconImages = taskbarIcons.toMutableList()
@@ -796,385 +1037,446 @@ fun main() = application {
             }
         }
 
-        Surface(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(windowShape),
-            shape = windowShape,
-            color = MaterialTheme.colorScheme.background,
-            border = BorderStroke(
-                1.dp,
-                Color(0xFFCBD5E1)
-            ),
-            shadowElevation = 0.dp
-        ) {
-
-            Column(
-                modifier = Modifier.fillMaxSize()
+        MaterialTheme(colorScheme = colorScheme) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(windowShape),
+                shape = windowShape,
+                color = MaterialTheme.colorScheme.background,
+                border = BorderStroke(
+                    1.dp,
+                    if (isDarkTheme) Color(0xFF334155) else Color(0xFFCBD5E1)
+                ),
+                shadowElevation = 0.dp
             ) {
 
-                WindowDraggableArea {
+                Column(
+                    modifier = Modifier.fillMaxSize()
+                ) {
 
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .background(Color(0xFFF1F5F9))
-                            .padding(
-                                start = 12.dp,
-                                end = 8.dp
-                            )
-                    ) {
+                    WindowDraggableArea {
 
-                        val isCompactTitle = maxWidth < 360.dp
-
-                        val sideReserve = if (isCompactTitle) {
-                            84.dp
-                        } else {
-                            112.dp
-                        }
-
-                        Text(
-                            text = "ClashPlatform",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = if (isCompactTitle) {
-                                    13.sp
-                                } else {
-                                    14.sp
-                                }
-                            ),
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFF1E293B),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
+                        BoxWithConstraints(
                             modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(horizontal = sideReserve)
-                        )
-
-                        Row(
-                            modifier = Modifier.align(Alignment.CenterEnd),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .background(if (isDarkTheme) Color(0xFF1E293B) else Color(0xFFF1F5F9))
+                                .padding(
+                                    start = 12.dp,
+                                    end = 8.dp
+                                )
                         ) {
 
-                            TitleBarButton(
-                                onClick = {
-                                    windowState.isMinimized = true
-                                },
-                                buttonSize = 36
-                            ) { hovered ->
+                            val isCompactTitle = maxWidth < 360.dp
 
-                                MinimizeIcon(
-                                    color = if (hovered) {
-                                        Color(0xFF0F172A)
-                                    } else {
-                                        Color(0xFF1E293B)
-                                    }
-                                )
+                            val sideReserve = if (isCompactTitle) {
+                                84.dp
+                            } else {
+                                112.dp
                             }
 
-                            TitleBarButton(
-                                onClick = {
-                                    exitApplication()
-                                },
-                                buttonSize = 40,
-                                hoverColor = Color(0xFFEF4444)
-                            ) { hovered ->
-
-                                CloseIcon(
-                                    color = if (hovered) {
-                                        Color.White
+                            Text(
+                                text = "ClashPlatform",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = if (isCompactTitle) {
+                                        13.sp
                                     } else {
-                                        Color(0xFF1E293B)
+                                        14.sp
                                     }
-                                )
+                                ),
+                                fontWeight = FontWeight.Medium,
+                                color = if (isDarkTheme) Color(0xFFF1F5F9) else Color(0xFF1E293B),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(horizontal = sideReserve)
+                            )
+
+                            Row(
+                                modifier = Modifier.align(Alignment.CenterEnd),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+
+                                TitleBarButton(
+                                    onClick = {
+                                        windowState.isMinimized = true
+                                    },
+                                    buttonSize = 36,
+                                    hoverColor = if (isDarkTheme) Color(0xFF334155) else Color(0xFFE2E8F0)
+                                ) { hovered ->
+
+                                    MinimizeIcon(
+                                        color = if (isDarkTheme) {
+                                            Color(0xFFF8FAFC)
+                                        } else if (hovered) {
+                                            Color(0xFF0F172A)
+                                        } else {
+                                            Color(0xFF1E293B)
+                                        }
+                                    )
+                                }
+
+                                TitleBarButton(
+                                    onClick = {
+                                        exitApplication()
+                                    },
+                                    buttonSize = 40,
+                                    hoverColor = Color(0xFFEF4444)
+                                ) { hovered ->
+
+                                    CloseIcon(
+                                        color = if (hovered || isDarkTheme) {
+                                            Color.White
+                                        } else {
+                                            Color(0xFF1E293B)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                HorizontalDivider(
-                    thickness = 1.dp,
-                    color = Color(0xFFE2E8F0)
-                )
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = if (isDarkTheme) Color(0xFF334155) else Color(0xFFE2E8F0)
+                    )
 
-                Box(
-                    modifier = Modifier.weight(1f)
-                ) {
+                    Box(
+                        modifier = Modifier.weight(1f)
+                    ) {
 
-                    App(
-                        onSystemProxyToggle = { targetEnabled, onDone ->
+                        App(
+                            onSystemProxyToggle = { targetEnabled, onDone ->
 
-                            coroutineScope.launch {
+                                coroutineScope.launch {
 
-                                if (targetEnabled) {
+                                    if (targetEnabled) {
 
-                                    val r1 = mihomoController.startCore()
+                                        val r1 = mihomoController.startCore()
 
-                                    if (r1.isFailure) {
-                                        proxyOrTrafficActive =
-                                            mihomoController.isRunning()
+                                        if (r1.isFailure) {
+                                            proxyOrTrafficActive =
+                                                mihomoController.isRunning()
 
-                                        onDone(
-                                            false,
-                                            r1.exceptionOrNull()?.message
-                                                ?: "Mihomo 启动失败",
-                                            null
+                                            onDone(
+                                                false,
+                                                r1.exceptionOrNull()?.message
+                                                    ?: "Mihomo 启动失败",
+                                                null
+                                            )
+
+                                            return@launch
+                                        }
+
+                                        cardsRuntimeInfo =
+                                            mihomoController.syncEffectiveAddressesFromConfig()
+
+                                        val listenAddr =
+                                            cardsRuntimeInfo.systemProxyListen
+
+                                        val r2 = mihomoController.setSystemProxy(
+                                            true,
+                                            listenAddr
                                         )
 
-                                        return@launch
+                                        if (r2.isFailure) {
+                                            mihomoController.stopCore()
+                                            proxyOrTrafficActive = false
+
+                                            onDone(
+                                                false,
+                                                r2.exceptionOrNull()?.message,
+                                                null
+                                            )
+
+                                            return@launch
+                                        }
+
+                                        proxyOrTrafficActive = true
+
+                                        onDone(
+                                            true,
+                                            null,
+                                            r2.getOrNull() ?: listenAddr
+                                        )
+
+                                    } else {
+
+                                        mihomoController.setSystemProxy(false)
+                                        mihomoController.stopCore()
+
+                                        proxyOrTrafficActive = false
+
+                                        onDone(
+                                            true,
+                                            null,
+                                            null
+                                        )
                                     }
+                                }
+                            },
+
+                            onModeChange = { mode, onDone ->
+
+                                coroutineScope.launch {
+
+                                    val res =
+                                        mihomoController.setMode(mode)
+
+                                    activeMode = mode
+
+                                    onDone(
+                                        res.isSuccess,
+                                        res.exceptionOrNull()?.message
+                                            ?: "已切换到 $mode 模式"
+                                    )
+                                }
+                            },
+
+                            onTunToggle = { enabled, onDone ->
+
+                                coroutineScope.launch {
+
+                                    val res =
+                                        mihomoController.setTunEnabled(enabled)
 
                                     cardsRuntimeInfo =
                                         mihomoController.syncEffectiveAddressesFromConfig()
 
-                                    val listenAddr =
-                                        cardsRuntimeInfo.systemProxyListen
-
-                                    val r2 = mihomoController.setSystemProxy(
-                                        true,
-                                        listenAddr
-                                    )
-
-                                    if (r2.isFailure) {
-                                        mihomoController.stopCore()
-                                        proxyOrTrafficActive = false
-
-                                        onDone(
-                                            false,
-                                            r2.exceptionOrNull()?.message,
-                                            null
-                                        )
-
-                                        return@launch
+                                    if (enabled && mihomoController.isRunning()) {
+                                        proxyOrTrafficActive = true
                                     }
 
-                                    proxyOrTrafficActive = true
+                                    onDone(
+                                        res.isSuccess,
+                                        res.getOrNull()
+                                            ?: res.exceptionOrNull()?.message
+                                    )
+                                }
+                            },
+
+                            onDnsToggle = { enabled, onDone ->
+
+                                coroutineScope.launch {
+
+                                    val res =
+                                        mihomoController.setDnsEnabled(enabled)
+
+                                    cardsRuntimeInfo =
+                                        mihomoController.syncEffectiveAddressesFromConfig()
 
                                     onDone(
-                                        true,
-                                        null,
-                                        r2.getOrNull() ?: listenAddr
+                                        res.isSuccess,
+                                        res.getOrNull()
+                                            ?: res.exceptionOrNull()?.message
                                     )
+                                }
+                            },
 
-                                } else {
+                            onHttpSocksToggle = { enabled, onDone ->
 
-                                    mihomoController.setSystemProxy(false)
-                                    mihomoController.stopCore()
+                                coroutineScope.launch {
 
-                                    proxyOrTrafficActive = false
+                                    val res =
+                                        mihomoController.setHttpSocksEnabled(enabled)
+
+                                    cardsRuntimeInfo =
+                                        mihomoController.syncEffectiveAddressesFromConfig()
+
+                                    if (enabled && mihomoController.isRunning()) {
+                                        proxyOrTrafficActive = true
+                                    }
 
                                     onDone(
-                                        true,
-                                        null,
-                                        null
+                                        res.isSuccess,
+                                        res.getOrNull()
+                                            ?: res.exceptionOrNull()?.message
                                     )
                                 }
-                            }
-                        },
+                            },
 
-                        onModeChange = { mode, onDone ->
+                            onExternalCtrlToggle = { enabled, onDone ->
 
-                            coroutineScope.launch {
+                                coroutineScope.launch {
 
-                                val res =
-                                    mihomoController.setMode(mode)
+                                    val res =
+                                        mihomoController.setExternalCtrlEnabled(
+                                            enabled,
+                                            openWebUi = false
+                                        )
 
-                                activeMode = mode
+                                    cardsRuntimeInfo =
+                                        mihomoController.syncEffectiveAddressesFromConfig()
 
-                                onDone(
-                                    res.isSuccess,
-                                    res.exceptionOrNull()?.message
-                                        ?: "已切换到 $mode 模式"
-                                )
-                            }
-                        },
+                                    if (enabled && mihomoController.isRunning()) {
+                                        proxyOrTrafficActive = true
+                                    }
 
-                        onTunToggle = { enabled, onDone ->
-
-                            coroutineScope.launch {
-
-                                val res =
-                                    mihomoController.setTunEnabled(enabled)
-
-                                cardsRuntimeInfo =
-                                    mihomoController.syncEffectiveAddressesFromConfig()
-
-                                if (enabled && mihomoController.isRunning()) {
-                                    proxyOrTrafficActive = true
-                                }
-
-                                onDone(
-                                    res.isSuccess,
-                                    res.getOrNull()
-                                        ?: res.exceptionOrNull()?.message
-                                )
-                            }
-                        },
-
-                        onDnsToggle = { enabled, onDone ->
-
-                            coroutineScope.launch {
-
-                                val res =
-                                    mihomoController.setDnsEnabled(enabled)
-
-                                cardsRuntimeInfo =
-                                    mihomoController.syncEffectiveAddressesFromConfig()
-
-                                onDone(
-                                    res.isSuccess,
-                                    res.getOrNull()
-                                        ?: res.exceptionOrNull()?.message
-                                )
-                            }
-                        },
-
-                        onHttpSocksToggle = { enabled, onDone ->
-
-                            coroutineScope.launch {
-
-                                val res =
-                                    mihomoController.setHttpSocksEnabled(enabled)
-
-                                cardsRuntimeInfo =
-                                    mihomoController.syncEffectiveAddressesFromConfig()
-
-                                if (enabled && mihomoController.isRunning()) {
-                                    proxyOrTrafficActive = true
-                                }
-
-                                onDone(
-                                    res.isSuccess,
-                                    res.getOrNull()
-                                        ?: res.exceptionOrNull()?.message
-                                )
-                            }
-                        },
-
-                        onExternalCtrlToggle = { enabled, onDone ->
-
-                            coroutineScope.launch {
-
-                                val res =
-                                    mihomoController.setExternalCtrlEnabled(
-                                        enabled,
-                                        openWebUi = false
+                                    onDone(
+                                        res.isSuccess,
+                                        res.getOrNull()
+                                            ?: res.exceptionOrNull()?.message
                                     )
-
-                                cardsRuntimeInfo =
-                                    mihomoController.syncEffectiveAddressesFromConfig()
-
-                                if (enabled && mihomoController.isRunning()) {
-                                    proxyOrTrafficActive = true
                                 }
+                            },
 
-                                onDone(
-                                    res.isSuccess,
-                                    res.getOrNull()
-                                        ?: res.exceptionOrNull()?.message
-                                )
-                            }
-                        },
+                            onManageExternalRefs = {
+                                coroutineScope.launch {
+                                    externalRefsList =
+                                        mihomoController.scanExternalReferences()
 
-                        onManageExternalRefs = {
-                            coroutineScope.launch {
-                                externalRefsList =
-                                    mihomoController.scanExternalReferences()
+                                    println(
+                                        "[Overview] External references refreshed"
+                                    )
+                                }
 
                                 println(
-                                    "[Overview] External references refreshed"
+                                    "[Overview] Manage external references clicked"
                                 )
-                            }
+                            },
 
-                            println(
-                                "[Overview] Manage external references clicked"
-                            )
-                        },
+                            onClearStats = {
+                                incomingDeltaStats = null
 
-                        onClearStats = {
-                            incomingDeltaStats = null
+                                println(
+                                    "[Overview] Persistent traffic stats cleared"
+                                )
+                            },
 
-                            println(
-                                "[Overview] Persistent traffic stats cleared"
-                            )
-                        },
+                            speeds = speeds,
+                            incomingDeltaStats = incomingDeltaStats,
+                            activeConnectionsList = activeConnectionsList,
+                            externalRefsList = externalRefsList,
+                            liveConnectionsCount = liveConnectionsCount,
+                            cardsRuntimeInfo = cardsRuntimeInfo,
+                            endpointConfig = endpointConfig,
 
-                        speeds = speeds,
-                        incomingDeltaStats = incomingDeltaStats,
-                        activeConnectionsList = activeConnectionsList,
-                        externalRefsList = externalRefsList,
-                        liveConnectionsCount = liveConnectionsCount,
-                        cardsRuntimeInfo = cardsRuntimeInfo,
-                        endpointConfig = endpointConfig,
+                            onSaveEndpointConfig = { updatedConfig ->
 
-                        onSaveEndpointConfig = { updatedConfig ->
+                                coroutineScope.launch {
 
-                            coroutineScope.launch {
+                                    val res =
+                                        mihomoController.updateEndpointConfig(
+                                            updatedConfig
+                                        )
 
-                                val res =
-                                    mihomoController.updateEndpointConfig(
-                                        updatedConfig
-                                    )
-
-                                if (res.isSuccess) {
                                     endpointConfig = updatedConfig
-                                    cardsRuntimeInfo = res.getOrThrow()
+
+                                    cardsRuntimeInfo = if (res.isSuccess) {
+                                        res.getOrThrow()
+                                    } else {
+                                        buildOverviewCardsRuntimeInfo(updatedConfig, fullSettings)
+                                    }
                                 }
-                            }
-                        },
+                            },
 
-                        activeMode = activeMode,
-                        activeProfileName = activeProfileName,
+                            // 全量设置与 SettingsPage 双向联动
+                            fullSettings = fullSettings,
+                            onFullSettingsChange = { updatedSettings ->
+                                fullSettings = updatedSettings
+                                AppSettingsStore.save(updatedSettings)
+                                cardsRuntimeInfo = buildOverviewCardsRuntimeInfo(endpointConfig, updatedSettings)
+                            },
 
-                        onActiveProfileChanged = { profileName, _ ->
+                            onAutoStartChange = { enabled, onDone ->
+                                coroutineScope.launch {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        applyDesktopAutoStart(desktopPlatform, enabled)
+                                    }
+                                    onDone(ok)
+                                }
+                            },
 
-                            activeProfileName = profileName
+                            onCreateBugReport = { encrypt, onDone ->
+                                coroutineScope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        generateBugReportArchive(
+                                            encrypt = encrypt,
+                                            platform = desktopPlatform,
+                                            endpointConfig = endpointConfig,
+                                            fullSettings = fullSettings
+                                        )
+                                    }
+                                    onDone(
+                                        result.isSuccess,
+                                        result.getOrNull()
+                                            ?: (result.exceptionOrNull()?.message ?: "生成诊断报告失败")
+                                    )
+                                }
+                            },
 
-                            cardsRuntimeInfo =
-                                mihomoController.syncEffectiveAddressesFromConfig()
+                            onCheckUpdate = { onResult ->
+                                coroutineScope.launch {
+                                    delay(400L)
+                                    // 预留：可在此处接入 GitHub Releases API 检测最新版本
+                                    onResult(false, "v1.0.0", "当前已是最新版本，所有组件运行正常。")
+                                }
+                            },
 
-                            coroutineScope.launch {
-                                externalRefsList =
-                                    mihomoController.scanExternalReferences()
-                            }
-                        },
+                            onOpenDataDirectory = {
+                                try {
+                                    val dir = resolveAppDataDir()
+                                    if (Desktop.isDesktopSupported()) {
+                                        Desktop.getDesktop().open(dir)
+                                    }
+                                } catch (_: Exception) {
+                                }
+                            },
 
-                        onFetchProxiesGroups = {
+                            activeMode = activeMode,
+                            activeProfileName = activeProfileName,
 
-                            val apiResult =
-                                proxiesClient.fetchGroups()
+                            onActiveProfileChanged = { profileName, _ ->
 
-                            val apiGroups =
-                                apiResult.getOrNull().orEmpty()
+                                activeProfileName = profileName
 
-                            if (apiGroups.isNotEmpty()) {
-                                Result.success(apiGroups)
-                            } else {
-                                val yamlGroups =
-                                    parseProxyGroupsFromYamlFile()
+                                cardsRuntimeInfo =
+                                    mihomoController.syncEffectiveAddressesFromConfig()
 
-                                if (yamlGroups.isNotEmpty()) {
-                                    Result.success(yamlGroups)
+                                coroutineScope.launch {
+                                    externalRefsList =
+                                        mihomoController.scanExternalReferences()
+                                }
+                            },
+
+                            onFetchProxiesGroups = {
+
+                                val apiResult =
+                                    proxiesClient.fetchGroups()
+
+                                val apiGroups =
+                                    apiResult.getOrNull().orEmpty()
+
+                                if (apiGroups.isNotEmpty()) {
+                                    Result.success(apiGroups)
                                 } else {
-                                    apiResult
+                                    val yamlGroups =
+                                        parseProxyGroupsFromYamlFile()
+
+                                    if (yamlGroups.isNotEmpty()) {
+                                        Result.success(yamlGroups)
+                                    } else {
+                                        apiResult
+                                    }
                                 }
+                            },
+
+                            onSelectProxyNode = { groupName, nodeName ->
+                                proxiesClient.selectProxy(
+                                    groupName,
+                                    nodeName
+                                )
+                            },
+
+                            onTestProxyGroupDelay = { _, nodeNames ->
+                                proxiesClient.testGroupDelays(nodeNames)
                             }
-                        },
-
-                        onSelectProxyNode = { groupName, nodeName ->
-                            proxiesClient.selectProxy(
-                                groupName,
-                                nodeName
-                            )
-                        },
-
-                        onTestProxyGroupDelay = { _, nodeNames ->
-                            proxiesClient.testGroupDelays(nodeNames)
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }

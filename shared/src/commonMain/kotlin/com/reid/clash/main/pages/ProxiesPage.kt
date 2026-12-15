@@ -57,8 +57,22 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
+
+/**
+ * 测速任务使用进程级协程作用域：
+ * 页面切换/重组时不会取消正在执行的测速，测速结果也会保留到再次打开页面。
+ */
+private object ProxyTestTaskScope {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val testingGroups = mutableStateListOf<String>()
+    val testingNodes = mutableStateListOf<String>()
+    val delays = mutableStateMapOf<String, Long?>()
+}
 
 data class ProxyNodeItem(
     val name: String,
@@ -142,7 +156,6 @@ fun ProxiesPage(
 
         val nextSelected = selectedMap.toMutableMap()
         val nextExpanded = expandedMap.toMutableMap()
-        val nextDelays = delaysMap.toMutableMap()
 
         ordered.forEachIndexed { index, group ->
             if (!nextSelected.containsKey(group.name) || nextSelected[group.name].isNullOrBlank()) {
@@ -156,15 +169,16 @@ fun ProxiesPage(
                 }
             }
             group.nodes.forEach { node ->
-                if (node.delayMs != null && !nextDelays.containsKey("${group.name}::${node.name}")) {
-                    nextDelays["${group.name}::${node.name}"] = node.delayMs
+                if (node.delayMs != null && !delaysMap.containsKey("${group.name}::${node.name}")) {
+                    delaysMap = delaysMap.toMutableMap().apply {
+                        this["${group.name}::${node.name}"] = node.delayMs
+                    }
                 }
             }
         }
 
         selectedMap = nextSelected
         expandedMap = nextExpanded
-        delaysMap = nextDelays
     }
 
     suspend fun refreshFromCore(showLoading: Boolean = true) {
@@ -219,13 +233,27 @@ fun ProxiesPage(
     var scrollbarHeightPx by remember { mutableIntStateOf(1) }
     
     val groupHeaderWindowPositions = remember { mutableStateMapOf<String, Float>() }
+    val groupHeaderWindowBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
+    val groupNodeWindowBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
     var containerTopY by remember { mutableStateOf(0f) }
 
     val currentStickyGroup by remember {
         derivedStateOf {
             val threshold = containerTopY + 52f
-            val visible = groupHeaderWindowPositions.entries.filter { it.value <= threshold }
-            visible.maxByOrNull { it.value }?.key
+            groups
+                .filter { group -> expandedMap[group.name] == true }
+                .filter { group ->
+                    val headerY = groupHeaderWindowPositions[group.name]
+                    val headerBounds = groupHeaderWindowBounds[group.name]
+                    val nodeBounds = groupNodeWindowBounds[group.name]
+                    headerY != null &&
+                        headerBounds != null &&
+                        nodeBounds != null &&
+                        headerBounds.second <= containerTopY + 12f &&
+                        nodeBounds.second > threshold
+                }
+                .maxByOrNull { group -> groupHeaderWindowPositions[group.name] ?: Float.NEGATIVE_INFINITY }
+                ?.name
         }
     }
 
@@ -281,6 +309,13 @@ fun ProxiesPage(
                                 },
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            Box(
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    val top = coords.positionInWindow().y
+                                    groupHeaderWindowBounds[group.name] =
+                                        top to (top + coords.size.height)
+                                }
+                            ) {
                             GroupHeader(
                                 group = group,
                                 currentSelected = currentSelected,
@@ -295,7 +330,7 @@ fun ProxiesPage(
                                     val tester = onTestGroupDelay ?: return@GroupHeader
                                     if (isTesting) return@GroupHeader
                                     testingGroupSet.add(group.name)
-                                    coroutineScope.launch {
+                                    ProxyTestTaskScope.scope.launch {
                                         try {
                                             val results = tester(group.name, group.nodes.map { it.name })
                                             delaysMap = delaysMap.toMutableMap().apply {
@@ -309,9 +344,15 @@ fun ProxiesPage(
                                     }
                                 }
                             )
+                            }
 
                             AnimatedVisibility(visible = isExpanded) {
                                 FlowRow(
+                                    modifier = Modifier.onGloballyPositioned { coords ->
+                                        val top = coords.positionInWindow().y
+                                        groupNodeWindowBounds[group.name] =
+                                            top to (top + coords.size.height)
+                                    },
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
@@ -378,13 +419,9 @@ fun ProxiesPage(
                                                     )
                                                 }
 
-                                                val accentColor = when {
-                                                    isSelected -> Color.White
-                                                    delayMs == null -> Color(0xFF1E56C6)
-                                                    delayMs < 0L -> Color(0xFFD32F2F)
-                                                    delayMs <= 150L -> Color(0xFF2E7D32)
-                                                    else -> Color(0xFFEF6C00)
-                                                }
+                                                // 测速结果只更新数值，不根据延迟改变颜色。
+                                                val accentColor =
+                                                    if (isSelected) Color.White else Color(0xFF1E56C6)
 
                                                 val delayText = when {
                                                     isTesting && delayMs == null -> "..."
@@ -414,7 +451,7 @@ fun ProxiesPage(
                                                             val nodeKey = "${group.name}::${node.name}"
                                                             if (testingNodeSet.contains(nodeKey)) return@clickable
                                                             testingNodeSet.add(nodeKey)
-                                                            coroutineScope.launch {
+                                                            ProxyTestTaskScope.scope.launch {
                                                                 try {
                                                                     val results = tester(group.name, listOf(node.name))
                                                                     delaysMap = delaysMap.toMutableMap().apply {
@@ -485,7 +522,7 @@ fun ProxiesPage(
                                     val isTesting = testingGroupSet.contains(stickyGroup.name)
                                     if (isTesting) return@GroupHeader
                                     testingGroupSet.add(stickyGroup.name)
-                                    coroutineScope.launch {
+                                    ProxyTestTaskScope.scope.launch {
                                         try {
                                             val results = tester(stickyGroup.name, stickyGroup.nodes.map { it.name })
                                             delaysMap = delaysMap.toMutableMap().apply {
