@@ -73,8 +73,33 @@ import javax.imageio.ImageIO
 import kotlin.math.roundToInt
 
 /**
- * 根据当前 MaterialTheme 自动选择浅色/深色调色板。
- * 只调整颜色，不改变页面布局与交互。
+ * 暗黑模式配色常量（對齊參考圖）：
+ * - 背景：#141519
+ * - 統計卡片：#1E2028，速率卡片：#1A1C23（深藍描邊 #0B3A6E）
+ * - 狀態卡、模式卡與功能開關卡：#005CB8，選中模式/膠囊按鈕：#A6C4F0（文字 #0F2744）
+ * - 提示條：#C8D3E3（文字 #3B4656）
+ * - 警告三角符號：暗黑模式下為白色（#FFFFFF），內部感嘆號用深藍底色挖空
+ */
+private object DarkPaletteRef {
+    val BgCanvas = Color(0xFF141519)
+    val CardSurface = Color(0xFF1E2028)
+    val CardSurfaceAlt = Color(0xFF1A1C23)
+    val BlueCardSurface = Color(0xFF005CB8)
+    val HintSurface = Color(0xFFC8D3E3)
+    val HintText = Color(0xFF3B4656)
+    val LinkBlue = Color(0xFF5FA8FF)
+    val PillButtonBg = Color(0xFFA6C4F0)
+    val PillButtonText = Color(0xFF0F2744)
+    val TextPrimary = Color(0xFFF3F5F8)
+    val TextSecondary = Color(0xFFB8C0CC)
+    val BorderMuted = Color(0xFF2B2F3B)
+    val BorderBlue = Color(0xFF0B3A6E)
+    val WarningWhite = Color(0xFFFFFFFF)
+}
+
+/**
+ * 根據當前 MaterialTheme 自動選擇淺色/深色调色板。
+ * 只調整顏色，不改變頁面佈局與互動。
  */
 @Composable
 private fun overviewColor(light: Color, dark: Color): Color {
@@ -83,7 +108,7 @@ private fun overviewColor(light: Color, dark: Color): Color {
 }
 
 /**
- * 语言设定模式：AUTO 预设跟随系统显示语言；后续可在设定页切换指定语言
+ * 語言設定模式：AUTO 預設跟隨系統顯示語言；後續可在設定頁切換指定語言
  */
 enum class AppLanguageMode(val code: String) {
     AUTO("auto"),
@@ -476,11 +501,11 @@ private fun resolveEffectiveProfileName(
     if (cleanedExplicit != null) {
         return formatYamlDisplayName(cleanedExplicit)
     }
-    return if (isKernelRunning) "config.yaml" else null
+    return if (isKernelRunning) "config" else null
 }
 
 /**
- * 提供给【设置页】与【概览页】统一读写与修改的地址、端口与外部控制配置接口
+ * 提供給【設置頁】與【概覽頁】統一讀寫與修改的地址、端口與外部控制配置接口
  */
 data class RuntimeEndpointConfig(
     val systemProxyAddress: String? = null,
@@ -503,7 +528,7 @@ data class RuntimeEndpointConfig(
 )
 
 /**
- * 概览页右侧 5 张功能卡片的实时运行参数展示模型
+ * 概覽頁右側 5 張功能卡片的實時運行參數展示模型
  */
 data class OverviewCardsRuntimeInfo(
     val systemProxyListen: String = "127.0.0.1:7890",
@@ -523,7 +548,7 @@ data class OverviewCardsRuntimeInfo(
 )
 
 /**
- * 结合 RuntimeEndpointConfig 与 FullAppSettings 生成实时概览卡片信息
+ * 結合 RuntimeEndpointConfig 與 FullAppSettings 生成實時概覽卡片信息
  */
 fun buildOverviewCardsRuntimeInfo(
     endpoint: RuntimeEndpointConfig,
@@ -556,7 +581,7 @@ fun buildOverviewCardsRuntimeInfo(
 }
 
 /**
- * 当前活跃连接明细（域名/目标地址、进程名、代理链路与流量）
+ * 當前活躍連接明細（域名/目標地址、進程名、代理鏈路與流量）
  */
 data class ActiveConnectionInfo(
     val id: String,
@@ -568,7 +593,7 @@ data class ActiveConnectionInfo(
 )
 
 /**
- * 外部引用条目（rule-providers / proxy-providers / Geo 数据库等）
+ * 外部引用條目（rule-providers / proxy-providers / Geo 數據庫等）
  */
 data class ExternalReferenceInfo(
     val name: String,
@@ -577,7 +602,7 @@ data class ExternalReferenceInfo(
 )
 
 /**
- * 永久累计流量与转发连接统计状态
+ * 永久累計流量與轉發連接統計狀態
  */
 data class PersistentTrafficStats(
     val connectedCount: Long = 0L,
@@ -1039,7 +1064,7 @@ fun OverviewPage(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(overviewColor(Color(0xFFF8FAFC), Color(0xFF111827)))
+                .background(overviewColor(Color(0xFFF8FAFC), DarkPaletteRef.BgCanvas))
         ) {
             val isTwoColumn = maxWidth >= 700.dp
 
@@ -1146,11 +1171,11 @@ fun OverviewPage(
             AlertDialog(
                 onDismissRequest = { showExternalRefsDialog = false },
                 shape = RoundedCornerShape(24.dp),
-                containerColor = overviewColor(Color(0xFFF8FAFC), Color(0xFF111827)),
+                containerColor = overviewColor(Color(0xFFF8FAFC), DarkPaletteRef.CardSurface),
                 title = {
                     StableText(
                         text = strings.dialogTitle,
-                        color = overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5)),
+                        color = overviewColor(Color(0xFF26364A), DarkPaletteRef.TextPrimary),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -1166,27 +1191,28 @@ fun OverviewPage(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             StableText(
                                 text = strings.dialogProvidersHeader(externalRefsList.size),
-                                color = overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8)),
+                                color = overviewColor(Color(0xFF28558D), DarkPaletteRef.LinkBlue),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                             if (externalRefsList.isEmpty()) {
                                 StableText(
                                     text = strings.dialogNoProviders,
-                                    color = overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5)).copy(alpha = 0.72f),
+                                    color = overviewColor(Color(0xFF26364A), DarkPaletteRef.TextSecondary),
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             } else {
                                 externalRefsList.forEach { ref ->
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = overviewColor(Color(0xFFD8E5FA), Color(0xFF26374D)),
+                                        color = overviewColor(Color(0xFFD8E5FA), DarkPaletteRef.CardSurfaceAlt),
+                                        border = BorderStroke(1.dp, overviewColor(Color.Transparent, DarkPaletteRef.BorderMuted)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                             StableText(
                                                 text = "${ref.name} [${ref.type}]",
-                                                color = overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5)),
+                                                color = overviewColor(Color(0xFF26364A), DarkPaletteRef.TextPrimary),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1,
@@ -1195,7 +1221,7 @@ fun OverviewPage(
                                             if (ref.detail.isNotBlank()) {
                                                 StableText(
                                                     text = ref.detail,
-                                                    color = overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5)).copy(alpha = 0.78f),
+                                                    color = overviewColor(Color(0xFF26364A), DarkPaletteRef.TextSecondary),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -1215,7 +1241,7 @@ fun OverviewPage(
                             ) {
                                 StableText(
                                     text = strings.dialogConnectionsHeader(activeConnectionsList.size),
-                                    color = overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8)),
+                                    color = overviewColor(Color(0xFF28558D), DarkPaletteRef.LinkBlue),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -1226,7 +1252,7 @@ fun OverviewPage(
                                     ) {
                                         StableText(
                                             text = strings.dialogDisconnectAll,
-                                            color = overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8)),
+                                            color = overviewColor(Color(0xFF28558D), DarkPaletteRef.LinkBlue),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -1237,14 +1263,15 @@ fun OverviewPage(
                             if (activeConnectionsList.isEmpty()) {
                                 StableText(
                                     text = if (isKernelRunning) strings.dialogNoConnectionsRunning else strings.dialogNoConnectionsIdle,
-                                    color = overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5)).copy(alpha = 0.72f),
+                                    color = overviewColor(Color(0xFF26364A), DarkPaletteRef.TextSecondary),
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             } else {
                                 activeConnectionsList.forEach { conn ->
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = overviewColor(Color(0xFFEEF1FA), Color(0xFF202D3D)),
+                                        color = overviewColor(Color(0xFFEEF1FA), DarkPaletteRef.CardSurfaceAlt),
+                                        border = BorderStroke(1.dp, overviewColor(Color.Transparent, DarkPaletteRef.BorderMuted)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -1252,7 +1279,7 @@ fun OverviewPage(
                                                 if (conn.processName.isNotBlank()) " · ${conn.processName}" else ""
                                             StableText(
                                                 text = "${conn.hostOrTarget}$appLabel",
-                                                color = overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5)),
+                                                color = overviewColor(Color(0xFF26364A), DarkPaletteRef.TextPrimary),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1,
@@ -1266,7 +1293,7 @@ fun OverviewPage(
                                                         conn.downloadBytes
                                                     )
                                                 }",
-                                                color = overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5)).copy(alpha = 0.78f),
+                                                color = overviewColor(Color(0xFF26364A), DarkPaletteRef.TextSecondary),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -1282,7 +1309,7 @@ fun OverviewPage(
                     TextButton(onClick = { showExternalRefsDialog = false }) {
                         StableText(
                             text = strings.dialogClose,
-                            color = overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8)),
+                            color = overviewColor(Color(0xFF28558D), DarkPaletteRef.LinkBlue),
                             fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.labelLarge
                         )
@@ -1327,7 +1354,7 @@ private fun LeftOverviewColumn(
                 )
             } else {
                 FallbackBrandMark(
-                    tint = overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8)),
+                    tint = overviewColor(Color(0xFF28558D), DarkPaletteRef.TextPrimary),
                     modifier = Modifier.size(34.dp)
                 )
             }
@@ -1335,14 +1362,15 @@ private fun LeftOverviewColumn(
             StableText(
                 text = strings.appTitle,
                 style = MaterialTheme.typography.headlineSmall,
-                color = overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8)),
+                color = overviewColor(Color(0xFF28558D), DarkPaletteRef.TextPrimary),
                 fontWeight = FontWeight.Normal
             )
         }
 
+        // 狀態卡片：暗黑模式下統一為深藍底色，圖示在暗黑模式下為白色
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = overviewColor(Color(0xFFD8E5FA), Color(0xFF26374D)),
+            color = overviewColor(Color(0xFFD8E5FA), DarkPaletteRef.BlueCardSurface),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -1352,12 +1380,13 @@ private fun LeftOverviewColumn(
             ) {
                 if (isKernelRunning) {
                     CheckCircleIcon(
-                        tint = overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5)),
+                        tint = overviewColor(Color(0xFF26364A), Color.White),
                         modifier = Modifier.size(22.dp)
                     )
                 } else {
                     WarningTriangleIcon(
-                        tint = overviewColor(Color(0xFF0D213F), Color(0xFFFFD166)),
+                        tint = overviewColor(Color(0xFF0D213F), DarkPaletteRef.WarningWhite),
+                        cutoutColor = overviewColor(Color.White, DarkPaletteRef.BlueCardSurface),
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1367,7 +1396,7 @@ private fun LeftOverviewColumn(
                         text = if (isKernelRunning) strings.statusRunning else strings.statusIdle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Medium,
-                        color = overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5))
+                        color = overviewColor(Color(0xFF26364A), Color.White)
                     )
                     Spacer(Modifier.height(2.dp))
                     val displayYamlName = activeProfileName?.let(::formatYamlDisplayName)
@@ -1382,7 +1411,10 @@ private fun LeftOverviewColumn(
                             strings.noListenersEnabled
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5)).copy(alpha = 0.75f)
+                        color = overviewColor(
+                            Color(0xFF26364A).copy(alpha = 0.75f),
+                            Color.White.copy(alpha = 0.85f)
+                        )
                     )
                 }
             }
@@ -1391,22 +1423,23 @@ private fun LeftOverviewColumn(
         if (!isKernelRunning) {
             Surface(
                 shape = RoundedCornerShape(9.dp),
-                color = overviewColor(Color(0xFF566171), Color(0xFF34445A)),
+                color = overviewColor(Color(0xFF566171), DarkPaletteRef.HintSurface),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 StableText(
                     text = strings.activateAnyListenerHint,
-                    color = Color.White,
+                    color = overviewColor(Color.White, DarkPaletteRef.HintText),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
         }
 
+        // 實時速率卡片：深色模式下帶深藍描邊與深炭底
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = Color.White,
-            border = BorderStroke(1.dp, overviewColor(Color(0xFFE1E8F2), Color(0xFF344357))),
+            color = overviewColor(Color.White, DarkPaletteRef.CardSurfaceAlt),
+            border = BorderStroke(1.dp, overviewColor(Color(0xFFE1E8F2), DarkPaletteRef.BorderBlue)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -1424,9 +1457,10 @@ private fun LeftOverviewColumn(
             }
         }
 
+        // 統計卡片與操作按鈕
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = overviewColor(Color(0xFFEEF1FA), Color(0xFF202D3D)),
+            color = overviewColor(Color(0xFFEEF1FA), DarkPaletteRef.CardSurface),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -1446,8 +1480,8 @@ private fun LeftOverviewColumn(
                     onClick = onManageExternalRefs,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8)),
-                        contentColor = Color.White
+                        containerColor = overviewColor(Color(0xFF28558D), DarkPaletteRef.PillButtonBg),
+                        contentColor = overviewColor(Color.White, DarkPaletteRef.PillButtonText)
                     )
                 ) {
                     StableText(strings.manageExternalRefs, style = MaterialTheme.typography.labelLarge)
@@ -1457,8 +1491,8 @@ private fun LeftOverviewColumn(
                     onClick = onClearStats,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8)),
-                        contentColor = Color.White
+                        containerColor = overviewColor(Color(0xFF28558D), DarkPaletteRef.PillButtonBg),
+                        contentColor = overviewColor(Color.White, DarkPaletteRef.PillButtonText)
                     )
                 ) {
                     StableText(strings.clearStats, style = MaterialTheme.typography.labelLarge)
@@ -1498,9 +1532,10 @@ private fun RightOverviewColumn(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // 模式切換條：暗黑模式下底色為深藍，選中項為淺藍底配深藍字
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = overviewColor(Color(0xFFD8E5FA), Color(0xFF26374D)),
+            color = overviewColor(Color(0xFFD8E5FA), DarkPaletteRef.BlueCardSurface),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -1516,7 +1551,7 @@ private fun RightOverviewColumn(
                         onClick = { onSelectMode(modeKey) },
                         shape = RoundedCornerShape(10.dp),
                         color = if (active) {
-                            overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8))
+                            overviewColor(Color(0xFF28558D), DarkPaletteRef.PillButtonBg)
                         } else {
                             Color.Transparent
                         },
@@ -1530,9 +1565,9 @@ private fun RightOverviewColumn(
                                 text = modeLabel,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (active) {
-                                    Color.White
+                                    overviewColor(Color.White, DarkPaletteRef.PillButtonText)
                                 } else {
-                                    overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5))
+                                    overviewColor(Color(0xFF26364A), Color.White)
                                 },
                                 fontWeight = if (active) {
                                     FontWeight.SemiBold
@@ -1820,6 +1855,7 @@ private fun CheckCircleIcon(
 @Composable
 private fun WarningTriangleIcon(
     tint: Color,
+    cutoutColor: Color,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
@@ -1833,7 +1869,7 @@ private fun WarningTriangleIcon(
 
         val barWidth = size.width * 0.095f
         drawLine(
-            color = Color.White,
+            color = cutoutColor,
             start = Offset(size.width * 0.50f, size.height * 0.38f),
             end = Offset(size.width * 0.50f, size.height * 0.63f),
             strokeWidth = barWidth,
@@ -1841,7 +1877,7 @@ private fun WarningTriangleIcon(
         )
 
         drawCircle(
-            color = Color.White,
+            color = cutoutColor,
             radius = barWidth * 0.58f,
             center = Offset(size.width * 0.50f, size.height * 0.76f)
         )
@@ -1857,7 +1893,7 @@ private fun TrafficItem(
     Column(modifier = modifier) {
         StableText(
             text = label,
-            color = overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8)),
+            color = overviewColor(Color(0xFF28558D), DarkPaletteRef.LinkBlue),
             style = MaterialTheme.typography.bodySmall
         )
 
@@ -1865,6 +1901,7 @@ private fun TrafficItem(
 
         StableText(
             text = value,
+            color = overviewColor(Color(0xFF26364A), DarkPaletteRef.TextPrimary),
             style = MaterialTheme.typography.bodyLarge
         )
     }
@@ -1878,12 +1915,13 @@ private fun StatLine(label: String, value: String) {
     ) {
         StableText(
             text = label,
-            color = overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8)),
+            color = overviewColor(Color(0xFF28558D), DarkPaletteRef.LinkBlue),
             style = MaterialTheme.typography.bodyMedium
         )
 
         StableText(
             text = value,
+            color = overviewColor(Color(0xFF26364A), DarkPaletteRef.TextPrimary),
             style = MaterialTheme.typography.bodyMedium
         )
     }
@@ -1901,7 +1939,7 @@ private fun OverviewSwitchCard(
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = overviewColor(Color(0xFFD8E5FA), Color(0xFF26374D)),
+        color = overviewColor(Color(0xFFD8E5FA), DarkPaletteRef.BlueCardSurface),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1918,7 +1956,7 @@ private fun OverviewSwitchCard(
                 StableText(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5))
+                    color = overviewColor(Color(0xFF26364A), Color.White)
                 )
 
                 Switch(
@@ -1942,12 +1980,12 @@ private fun OverviewSwitchCard(
                                 StableText(
                                     text = label,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8))
+                                    color = overviewColor(Color(0xFF28558D), Color.White.copy(alpha = 0.8f))
                                 )
                                 StableText(
                                     text = value,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = overviewColor(Color(0xFF26364A), Color(0xFFE5ECF5))
+                                    color = overviewColor(Color(0xFF26364A), Color.White)
                                 )
                             }
                         }
@@ -1967,8 +2005,8 @@ private fun OverviewSwitchCard(
                         onClick = onActionClick,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = overviewColor(Color(0xFF28558D), Color(0xFF8AB4F8)),
-                            contentColor = Color.White
+                            containerColor = overviewColor(Color(0xFF28558D), DarkPaletteRef.PillButtonBg),
+                            contentColor = overviewColor(Color.White, DarkPaletteRef.PillButtonText)
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                     ) {

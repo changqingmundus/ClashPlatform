@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
@@ -61,6 +63,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -86,21 +89,173 @@ data class ProxyGroupItem(
     val nodes: List<ProxyNodeItem>
 )
 
+private enum class ProxyResolvedLang {
+    ZH_CN,
+    ZH_TW,
+    EN,
+    JA,
+    KO
+}
+
+private fun detectProxyLang(mode: AppLanguageMode): ProxyResolvedLang {
+    val locale = mode.resolveLocale()
+    val lang = locale.language.lowercase()
+    val country = locale.country.uppercase()
+    val script = locale.script.uppercase()
+    return when {
+        lang == "zh" && (country == "TW" || country == "HK" || country == "MO" || script == "HANT") -> ProxyResolvedLang.ZH_TW
+        lang == "zh" -> ProxyResolvedLang.ZH_CN
+        lang == "ja" -> ProxyResolvedLang.JA
+        lang == "ko" -> ProxyResolvedLang.KO
+        else -> ProxyResolvedLang.EN
+    }
+}
+
+private data class ProxiesStrings(
+    val noProxyGroups: String,
+    val noProfileHint: String,
+    val timeoutLabel: String,
+    val directTitle: String,
+    val rejectTitle: String,
+    val testAction: String,
+    val toggleExpandAction: String,
+    val refreshAction: String
+)
+
+private fun proxiesStringsFor(lang: ProxyResolvedLang): ProxiesStrings {
+    return when (lang) {
+        ProxyResolvedLang.ZH_TW -> ProxiesStrings(
+            noProxyGroups = "無代理群組",
+            noProfileHint = "未找到設定，請先在設定頁面新增設定檔",
+            timeoutLabel = "逾時",
+            directTitle = "直連",
+            rejectTitle = "拒絕",
+            testAction = "延遲測試",
+            toggleExpandAction = "展開或收合節點",
+            refreshAction = "重新整理"
+        )
+        ProxyResolvedLang.EN -> ProxiesStrings(
+            noProxyGroups = "No Proxy Groups",
+            noProfileHint = "No profile found. Please add a config file in Profiles first.",
+            timeoutLabel = "Timeout",
+            directTitle = "Direct",
+            rejectTitle = "Reject",
+            testAction = "Latency Test",
+            toggleExpandAction = "Expand or Collapse Nodes",
+            refreshAction = "Refresh"
+        )
+        ProxyResolvedLang.JA -> ProxiesStrings(
+            noProxyGroups = "プロキシグループなし",
+            noProfileHint = "プロファイルが見つかりません。先にプロファイル画面で設定ファイルを追加してください。",
+            timeoutLabel = "タイムアウト",
+            directTitle = "ダイレクト",
+            rejectTitle = "拒否",
+            testAction = "遅延テスト",
+            toggleExpandAction = "ノードの展開/折りたたみ",
+            refreshAction = "更新"
+        )
+        ProxyResolvedLang.KO -> ProxiesStrings(
+            noProxyGroups = "프록시 그룹 없음",
+            noProfileHint = "프로필을 찾을 수 없습니다. 먼저 프로필 화면에서 설정 파일을 추가하세요.",
+            timeoutLabel = "시간 초과",
+            directTitle = "직접 연결",
+            rejectTitle = "차단",
+            testAction = "지연 시간 테스트",
+            toggleExpandAction = "노드 펼치기/접기",
+            refreshAction = "새로고침"
+        )
+        ProxyResolvedLang.ZH_CN -> ProxiesStrings(
+            noProxyGroups = "无代理组",
+            noProfileHint = "未找到配置，请先在配置页面添加配置文件",
+            timeoutLabel = "Timeout",
+            directTitle = "Direct",
+            rejectTitle = "Reject",
+            testAction = "延迟测速",
+            toggleExpandAction = "展开或收合节点",
+            refreshAction = "刷新"
+        )
+    }
+}
+
+/**
+ * 暗黑模式配色常量：
+ * - 背景：#141519
+ * - 卡片：#1E2028，次級卡片/彈窗：#1A1C23
+ * - 激活/主藍色：#005CB8，淺藍高亮：#A6C4F0 / #5FA8FF
+ */
+private object ProxiesDarkPalette {
+    val BgCanvas = Color(0xFF141519)
+    val CardSurface = Color(0xFF1E2028)
+    val CardSurfaceAlt = Color(0xFF1A1C23)
+    val ActiveBlue = Color(0xFF005CB8)
+    val HeaderSurfaceDark = Color(0xFF1E2A3A)
+    val AccentSky = Color(0xFFA6C4F0)
+    val AccentLink = Color(0xFF5FA8FF)
+    val TextPrimary = Color(0xFFF3F5F8)
+    val TextSecondary = Color(0xFFB8C0CC)
+    val BorderMuted = Color(0xFF2B2F3B)
+    val BorderBlue = Color(0xFF2B6CB0)
+    val ScrollTrackDark = Color(0xFF1A1C23)
+    val ScrollThumbDark = Color(0xFF334155)
+}
+
+@Composable
+private fun proxiesColor(light: Color, dark: Color): Color {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return if (isDark) dark else light
+}
+
+private fun loadSavedProxySelections(): Map<String, String> {
+    val file = File(resolveCoreCfgDir(), "proxy-selection.json")
+    if (!file.exists() || !file.isFile) return emptyMap()
+    return runCatching {
+        val raw = file.readText().trim()
+        if (!raw.startsWith("{") || !raw.endsWith("}")) return emptyMap()
+        val body = raw.substring(1, raw.length - 1).trim()
+        if (body.isEmpty()) return emptyMap()
+        val result = mutableMapOf<String, String>()
+        Regex(""""((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)" """.trim()).findAll(body).forEach { m ->
+            val k = m.groupValues[1].replace("\\\"", "\"").replace("\\\\", "\\")
+            val v = m.groupValues[2].replace("\\\"", "\"").replace("\\\\", "\\")
+            if (k.isNotBlank()) result[k] = v
+        }
+        result
+    }.getOrDefault(emptyMap())
+}
+
+private fun saveProxySelections(selections: Map<String, String>) {
+    runCatching {
+        val file = File(resolveCoreCfgDir(), "proxy-selection.json")
+        file.parentFile?.mkdirs()
+        val jsonEntries = selections.entries.joinToString(",\n") { (k, v) ->
+            val ek = k.replace("\\", "\\\\").replace("\"", "\\\"")
+            val ev = v.replace("\\", "\\\\").replace("\"", "\\\"")
+            """  "$ek": "$ev""""
+        }
+        file.writeText("{\n$jsonEntries\n}\n")
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProxiesPage(
     refreshTriggerKey: Any = 0,
     hasActiveProfile: Boolean = false,
     activeMode: String = "规则",
+    languageMode: AppLanguageMode = AppLanguageMode.AUTO,
     onFetchGroups: (suspend () -> Result<List<ProxyGroupItem>>)? = null,
     onSelectProxy: (suspend (groupName: String, nodeName: String) -> Result<Unit>)? = null,
-    // 👇 修复了这里的右括号位置
     onTestGroupDelay: (suspend (groupName: String, nodeNames: List<String>) -> Map<String, Long?>)? = null
 ) {
+    val resolvedLang = remember(languageMode) { detectProxyLang(languageMode) }
+    val strings = remember(resolvedLang) { proxiesStringsFor(resolvedLang) }
+
     val coroutineScope = rememberCoroutineScope()
 
     val isGlobalMode = remember(activeMode) {
-        activeMode.equals("GLOBAL", ignoreCase = true) || activeMode.contains("全局")
+        activeMode.equals("GLOBAL", ignoreCase = true) ||
+            activeMode.contains("全局") ||
+            activeMode.contains("全域")
     }
 
     val fallbackGlobalGroups = remember {
@@ -126,6 +281,13 @@ fun ProxiesPage(
 
     val testingGroupSet = remember { mutableStateListOf<String>() }
     val testingNodeSet = remember { mutableStateListOf<String>() }
+
+    LaunchedEffect(Unit) {
+        val saved = withContext(Dispatchers.IO) { loadSavedProxySelections() }
+        if (saved.isNotEmpty()) {
+            selectedMap = saved + selectedMap
+        }
+    }
 
     fun processGroups(loaded: List<ProxyGroupItem>): List<ProxyGroupItem> {
         var result = loaded
@@ -171,7 +333,7 @@ fun ProxiesPage(
             group.nodes.forEach { node ->
                 if (node.delayMs != null && !delaysMap.containsKey("${group.name}::${node.name}")) {
                     delaysMap = delaysMap.toMutableMap().apply {
-                        this["${group.name}::${node.name}"] = node.delayMs
+                        this["${group.name}::$node.name"] = node.delayMs
                     }
                 }
             }
@@ -216,7 +378,7 @@ fun ProxiesPage(
             if (isGlobalMode) {
                 applyLoadedGroups(fallbackGlobalGroups)
             } else {
-                if (statusMessage == null) statusMessage = "未找到配置，请先在配置页面添加配置文件"
+                if (statusMessage == null) statusMessage = strings.noProfileHint
             }
         }
         isLoading = false
@@ -228,10 +390,10 @@ fun ProxiesPage(
 
     val showEmptyGroupBadge = !isLoading && groups.isEmpty()
     val scrollState = rememberScrollState()
-    
+
     var isDraggingScrollbar by remember { mutableStateOf(false) }
     var scrollbarHeightPx by remember { mutableIntStateOf(1) }
-    
+
     val groupHeaderWindowPositions = remember { mutableStateMapOf<String, Float>() }
     val groupHeaderWindowBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
     val groupNodeWindowBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
@@ -257,10 +419,19 @@ fun ProxiesPage(
         }
     }
 
+    val pageBgColor = proxiesColor(Color(0xFFFAFBFD), ProxiesDarkPalette.BgCanvas)
+    val selectedNodeBg = proxiesColor(Color(0xFF56606D), ProxiesDarkPalette.ActiveBlue)
+    val unselectedNodeBg = proxiesColor(Color(0xFFF8FAFC), ProxiesDarkPalette.CardSurface)
+    val unselectedNodeBorder = proxiesColor(Color(0xFFD6E3FF), ProxiesDarkPalette.BorderMuted)
+    val nodePrimaryText = proxiesColor(Color(0xFF1E293B), ProxiesDarkPalette.TextPrimary)
+    val nodeSecondaryText = proxiesColor(Color(0xFF334155), ProxiesDarkPalette.TextSecondary)
+    val nodeAccentColor = proxiesColor(Color(0xFF1E56C6), ProxiesDarkPalette.AccentLink)
+    val refreshIconTint = proxiesColor(Color(0xFF1D4ED8), ProxiesDarkPalette.AccentLink)
+
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFFAFBFD))
+            .background(pageBgColor)
     ) {
         if (showEmptyGroupBadge) {
             Box(
@@ -271,11 +442,12 @@ fun ProxiesPage(
             ) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFF56606D)
+                    color = proxiesColor(Color(0xFF56606D), ProxiesDarkPalette.CardSurface),
+                    border = BorderStroke(1.dp, proxiesColor(Color.Transparent, ProxiesDarkPalette.BorderMuted))
                 ) {
                     Text(
-                        text = statusMessage ?: "无代理组",
-                        color = Color.White,
+                        text = statusMessage ?: strings.noProxyGroups,
+                        color = proxiesColor(Color.White, ProxiesDarkPalette.TextPrimary),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Normal,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp)
@@ -294,7 +466,7 @@ fun ProxiesPage(
                         .fillMaxSize()
                         .verticalScroll(scrollState)
                         .padding(start = 18.dp, end = 12.dp, top = 52.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp) // 间距缩小
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     groups.forEach { group ->
                         val currentSelected = selectedMap[group.name] ?: group.selectedNode
@@ -316,34 +488,35 @@ fun ProxiesPage(
                                         top to (top + coords.size.height)
                                 }
                             ) {
-                            GroupHeader(
-                                group = group,
-                                currentSelected = currentSelected,
-                                isExpanded = isExpanded,
-                                isTesting = isTesting,
-                                onToggleExpand = {
-                                    expandedMap = expandedMap.toMutableMap().apply {
-                                        this[group.name] = !isExpanded
-                                    }
-                                },
-                                onTestGroup = {
-                                    val tester = onTestGroupDelay ?: return@GroupHeader
-                                    if (isTesting) return@GroupHeader
-                                    testingGroupSet.add(group.name)
-                                    ProxyTestTaskScope.scope.launch {
-                                        try {
-                                            val results = tester(group.name, group.nodes.map { it.name })
-                                            delaysMap = delaysMap.toMutableMap().apply {
-                                                results.forEach { (nodeName, ms) ->
-                                                    this["${group.name}::$nodeName"] = ms
+                                GroupHeader(
+                                    group = group,
+                                    currentSelected = currentSelected,
+                                    isExpanded = isExpanded,
+                                    testContentDescription = strings.testAction,
+                                    expandContentDescription = strings.toggleExpandAction,
+                                    onToggleExpand = {
+                                        expandedMap = expandedMap.toMutableMap().apply {
+                                            this[group.name] = !isExpanded
+                                        }
+                                    },
+                                    onTestGroup = {
+                                        val tester = onTestGroupDelay ?: return@GroupHeader
+                                        if (isTesting) return@GroupHeader
+                                        testingGroupSet.add(group.name)
+                                        ProxyTestTaskScope.scope.launch {
+                                            try {
+                                                val results = tester(group.name, group.nodes.map { it.name })
+                                                delaysMap = delaysMap.toMutableMap().apply {
+                                                    results.forEach { (nodeName, ms) ->
+                                                        this["${group.name}::$nodeName"] = ms
+                                                    }
                                                 }
+                                            } finally {
+                                                testingGroupSet.remove(group.name)
                                             }
-                                        } finally {
-                                            testingGroupSet.remove(group.name)
                                         }
                                     }
-                                }
-                            )
+                                )
                             }
 
                             AnimatedVisibility(visible = isExpanded) {
@@ -360,33 +533,34 @@ fun ProxiesPage(
                                         val isSelected = currentSelected.equals(node.name, ignoreCase = true)
                                         val delayMs = delaysMap["${group.name}::${node.name}"] ?: node.delayMs
                                         val displayTitle = when (node.name.uppercase()) {
-                                            "DIRECT" -> "Direct"
-                                            "REJECT" -> "Reject"
+                                            "DIRECT" -> strings.directTitle
+                                            "REJECT" -> strings.rejectTitle
                                             else -> node.name
                                         }
 
+                                        // 不管代理開關是否開啟，點擊即可切換本地選中節點並持久化；若有回調則同步通知核心。
                                         Surface(
                                             onClick = {
-                                                val previousSelected = currentSelected
-                                                selectedMap = selectedMap.toMutableMap().apply {
+                                                val updatedMap = selectedMap.toMutableMap().apply {
                                                     this[group.name] = node.name
                                                 }
-                                                val selector = onSelectProxy ?: return@Surface
-                                                coroutineScope.launch {
-                                                    selector(group.name, node.name)
-                                                        .onFailure {
-                                                            selectedMap = selectedMap.toMutableMap().apply {
-                                                                this[group.name] = previousSelected
-                                                            }
-                                                        }
+                                                selectedMap = updatedMap
+                                                coroutineScope.launch(Dispatchers.IO) {
+                                                    saveProxySelections(updatedMap)
+                                                }
+                                                val selector = onSelectProxy
+                                                if (selector != null) {
+                                                    coroutineScope.launch {
+                                                        runCatching { selector(group.name, node.name) }
+                                                    }
                                                 }
                                             },
                                             shape = RoundedCornerShape(12.dp),
-                                            color = if (isSelected) Color(0xFF56606D) else Color(0xFFF8FAFC),
+                                            color = if (isSelected) selectedNodeBg else unselectedNodeBg,
                                             border = if (isSelected) {
-                                                null
+                                                BorderStroke(1.dp, proxiesColor(Color.Transparent, ProxiesDarkPalette.BorderBlue))
                                             } else {
-                                                BorderStroke(1.dp, Color(0xFFD6E3FF))
+                                                BorderStroke(1.dp, unselectedNodeBorder)
                                             },
                                             modifier = Modifier
                                                 .width(180.dp)
@@ -402,7 +576,7 @@ fun ProxiesPage(
                                                 ) {
                                                     Text(
                                                         text = displayTitle,
-                                                        color = if (isSelected) Color.White else Color(0xFF1E293B),
+                                                        color = if (isSelected) Color.White else nodePrimaryText,
                                                         style = MaterialTheme.typography.titleMedium,
                                                         fontWeight = FontWeight.Normal,
                                                         maxLines = 1,
@@ -411,7 +585,7 @@ fun ProxiesPage(
                                                     Spacer(Modifier.height(4.dp))
                                                     Text(
                                                         text = node.name,
-                                                        color = if (isSelected) Color.White.copy(alpha = 0.9f) else Color(0xFF334155),
+                                                        color = if (isSelected) Color.White.copy(alpha = 0.9f) else nodeSecondaryText,
                                                         style = MaterialTheme.typography.labelLarge,
                                                         fontWeight = FontWeight.Normal,
                                                         maxLines = 1,
@@ -419,14 +593,13 @@ fun ProxiesPage(
                                                     )
                                                 }
 
-                                                // 测速结果只更新数值，不根据延迟改变颜色。
                                                 val accentColor =
-                                                    if (isSelected) Color.White else Color(0xFF1E56C6)
+                                                    if (isSelected) Color.White else nodeAccentColor
 
                                                 val delayText = when {
                                                     isTesting && delayMs == null -> "..."
                                                     delayMs == null -> null
-                                                    delayMs < 0L -> "Timeout"
+                                                    delayMs < 0L -> strings.timeoutLabel
                                                     else -> "${delayMs}ms"
                                                 }
 
@@ -485,7 +658,7 @@ fun ProxiesPage(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     FilterLinesIcon(
-                        tint = Color(0xFF1D4ED8),
+                        tint = refreshIconTint,
                         modifier = Modifier
                             .size(18.dp)
                             .clickable {
@@ -504,14 +677,15 @@ fun ProxiesPage(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFFFAFBFD))
+                                .background(pageBgColor)
                                 .padding(bottom = 4.dp)
                         ) {
                             GroupHeader(
                                 group = stickyGroup,
                                 currentSelected = selectedMap[stickyGroup.name] ?: stickyGroup.selectedNode,
                                 isExpanded = expandedMap[stickyGroup.name] ?: true,
-                                isTesting = testingGroupSet.contains(stickyGroup.name),
+                                testContentDescription = strings.testAction,
+                                expandContentDescription = strings.toggleExpandAction,
                                 onToggleExpand = {
                                     expandedMap = expandedMap.toMutableMap().apply {
                                         this[stickyGroup.name] = !(expandedMap[stickyGroup.name] ?: true)
@@ -542,6 +716,11 @@ fun ProxiesPage(
             }
         }
 
+        val trackDefault = proxiesColor(Color(0xFFF1F5F9), ProxiesDarkPalette.ScrollTrackDark)
+        val trackActive = proxiesColor(Color(0xFFE0EAFF), ProxiesDarkPalette.CardSurface)
+        val thumbDefault = proxiesColor(Color(0xFFBFD2FF), ProxiesDarkPalette.ScrollThumbDark)
+        val thumbActive = proxiesColor(Color(0xFF1E56C6), ProxiesDarkPalette.AccentLink)
+
         Canvas(
             modifier = Modifier
                 .width(24.dp)
@@ -566,8 +745,8 @@ fun ProxiesPage(
                     onDragStopped = { isDraggingScrollbar = false }
                 )
         ) {
-            val trackColor = if (isDraggingScrollbar) Color(0xFFE0EAFF) else Color(0xFFF1F5F9)
-            val thumbColor = if (isDraggingScrollbar) Color(0xFF1E56C6) else Color(0xFFBFD2FF)
+            val trackColor = if (isDraggingScrollbar) trackActive else trackDefault
+            val thumbColor = if (isDraggingScrollbar) thumbActive else thumbDefault
 
             drawRoundRect(
                 color = trackColor,
@@ -604,13 +783,21 @@ private fun GroupHeader(
     group: ProxyGroupItem,
     currentSelected: String,
     isExpanded: Boolean,
-    isTesting: Boolean,
+    testContentDescription: String,
+    expandContentDescription: String,
     onToggleExpand: () -> Unit,
     onTestGroup: () -> Unit
 ) {
+    val headerBg = proxiesColor(Color(0xFFD6E3FF), ProxiesDarkPalette.HeaderSurfaceDark)
+    val headerBorder = proxiesColor(Color.Transparent, ProxiesDarkPalette.BorderMuted)
+    val groupNameColor = proxiesColor(Color(0xFF1E56C6), ProxiesDarkPalette.AccentLink)
+    val selectedLabelColor = proxiesColor(Color(0xFF1E293B), ProxiesDarkPalette.TextPrimary)
+    val iconTint = proxiesColor(Color(0xFF1E293B), ProxiesDarkPalette.AccentSky)
+
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = Color(0xFFD6E3FF),
+        color = headerBg,
+        border = BorderStroke(1.dp, headerBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
@@ -628,7 +815,7 @@ private fun GroupHeader(
             ) {
                 Text(
                     text = group.name,
-                    color = Color(0xFF1E56C6),
+                    color = groupNameColor,
                     fontWeight = FontWeight.Normal,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
@@ -636,7 +823,7 @@ private fun GroupHeader(
                 )
                 Text(
                     text = " > $currentSelected",
-                    color = Color(0xFF1E293B),
+                    color = selectedLabelColor,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -657,7 +844,7 @@ private fun GroupHeader(
                         .clickable { onTestGroup() }
                 ) {
                     LightningBoltIcon(
-                        tint = Color(0xFF1E293B),
+                        tint = iconTint,
                         modifier = Modifier.size(21.dp)
                     )
                 }
@@ -670,7 +857,7 @@ private fun GroupHeader(
                         .clickable { onToggleExpand() }
                 ) {
                     EyeIcon(
-                        tint = Color(0xFF1E293B),
+                        tint = iconTint,
                         isOff = isExpanded,
                         modifier = Modifier.size(22.dp)
                     )
@@ -742,7 +929,7 @@ private fun EyeIcon(
 
         drawCircle(
             color = tint,
-            radius = w * 0.18f, 
+            radius = w * 0.18f,
             center = Offset(w * 0.50f, h * 0.50f)
         )
 

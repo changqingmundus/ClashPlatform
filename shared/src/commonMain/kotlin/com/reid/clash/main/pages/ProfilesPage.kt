@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +40,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -87,6 +90,268 @@ private enum class ProfileSourceType {
     Remote
 }
 
+private enum class ProfileResolvedLang {
+    ZH_CN,
+    ZH_TW,
+    EN,
+    JA,
+    KO
+}
+
+private fun detectProfileLang(mode: AppLanguageMode): ProfileResolvedLang {
+    val locale = mode.resolveLocale()
+    val lang = locale.language.lowercase()
+    val country = locale.country.uppercase()
+    val script = locale.script.uppercase()
+    return when {
+        lang == "zh" && (country == "TW" || country == "HK" || country == "MO" || script == "HANT") -> ProfileResolvedLang.ZH_TW
+        lang == "zh" -> ProfileResolvedLang.ZH_CN
+        lang == "ja" -> ProfileResolvedLang.JA
+        lang == "ko" -> ProfileResolvedLang.KO
+        else -> ProfileResolvedLang.EN
+    }
+}
+
+private data class ProfilesStrings(
+    val newProfile: String,
+    val moreAction: String,
+    val updatedAt: (String) -> String,
+    val justImportedLocal: String,
+    val justUpdatedRemote: String,
+    val justEdited: String,
+    val optionsTitle: String,
+    val editAction: String,
+    val deleteAction: String,
+    val editProfileTitle: String,
+    val nameLabel: String,
+    val editConfigFileTitle: String,
+    val editConfigFileDesc: String,
+    val uploadConfigFileTitle: String,
+    val uploadConfigFileDesc: String,
+    val selectedFilePrefix: (String) -> String,
+    val cancel: String,
+    val save: String,
+    val saveConfig: String,
+    val editYamlTitle: (String) -> String,
+    val createProfileTitle: String,
+    val localSource: String,
+    val remoteSource: String,
+    val pickFileDesc: String,
+    val selectedFileHint: (String) -> String,
+    val reselectFileHint: String,
+    val localRequirementHint: String,
+    val profileNameLabel: String,
+    val profileNamePlaceholder: String,
+    val profileUrlLabel: String,
+    val profileUrlPlaceholder: String,
+    val remoteRequirementHint: String,
+    val submit: String,
+    val fileDialogTitle: String,
+    val httpError: (Int) -> String,
+    val emptyContentError: String,
+    val importFailedError: String
+)
+
+private fun profilesStringsFor(lang: ProfileResolvedLang): ProfilesStrings {
+    return when (lang) {
+        ProfileResolvedLang.ZH_TW -> ProfilesStrings(
+            newProfile = "新設定",
+            moreAction = "更多",
+            updatedAt = { time -> "更新於 $time" },
+            justImportedLocal = "剛剛匯入 · 本機",
+            justUpdatedRemote = "剛剛更新 · 遠端",
+            justEdited = "剛剛編輯",
+            optionsTitle = "選項",
+            editAction = "編輯",
+            deleteAction = "刪除",
+            editProfileTitle = "編輯設定",
+            nameLabel = "名稱",
+            editConfigFileTitle = "編輯設定檔",
+            editConfigFileDesc = "編輯 Clash 設定檔。",
+            uploadConfigFileTitle = "上傳設定檔",
+            uploadConfigFileDesc = "從本機上傳 Clash 設定檔。",
+            selectedFilePrefix = { name -> "已選擇：$name" },
+            cancel = "取消",
+            save = "儲存",
+            saveConfig = "儲存設定",
+            editYamlTitle = { fileName -> "編輯設定檔 - $fileName" },
+            createProfileTitle = "建立設定",
+            localSource = "本機",
+            remoteSource = "遠端",
+            pickFileDesc = "選擇設定檔",
+            selectedFileHint = { name -> "已選擇：$name" },
+            reselectFileHint = "點擊重新選擇檔案",
+            localRequirementHint = "* 本機類型需要您上傳一個 Clash 設定。",
+            profileNameLabel = "設定名稱",
+            profileNamePlaceholder = "例如：主力節點",
+            profileUrlLabel = "設定 URL",
+            profileUrlPlaceholder = "https://example.com/config.yaml",
+            remoteRequirementHint = "* 遠端類型需要您提供一個 Clash 設定的連結。",
+            submit = "送出",
+            fileDialogTitle = "選擇 Clash 設定檔",
+            httpError = { code -> "下載失敗 (HTTP $code)" },
+            emptyContentError = "下載的設定內容為空",
+            importFailedError = "匯入失敗"
+        )
+        ProfileResolvedLang.EN -> ProfilesStrings(
+            newProfile = "New Profile",
+            moreAction = "More",
+            updatedAt = { time -> "Updated $time" },
+            justImportedLocal = "Just imported · Local",
+            justUpdatedRemote = "Just updated · Remote",
+            justEdited = "Just edited",
+            optionsTitle = "Options",
+            editAction = "Edit",
+            deleteAction = "Delete",
+            editProfileTitle = "Edit Profile",
+            nameLabel = "Name",
+            editConfigFileTitle = "Edit Config File",
+            editConfigFileDesc = "Edit Clash configuration file.",
+            uploadConfigFileTitle = "Upload Config File",
+            uploadConfigFileDesc = "Upload a local Clash configuration file.",
+            selectedFilePrefix = { name -> "Selected: $name" },
+            cancel = "Cancel",
+            save = "Save",
+            saveConfig = "Save Config",
+            editYamlTitle = { fileName -> "Edit Config - $fileName" },
+            createProfileTitle = "Create Profile",
+            localSource = "Local",
+            remoteSource = "Remote",
+            pickFileDesc = "Select configuration file",
+            selectedFileHint = { name -> "Selected: $name" },
+            reselectFileHint = "Click to choose another file",
+            localRequirementHint = "* Local type requires uploading a Clash config file.",
+            profileNameLabel = "Profile Name",
+            profileNamePlaceholder = "e.g. Primary Nodes",
+            profileUrlLabel = "Profile URL",
+            profileUrlPlaceholder = "https://example.com/config.yaml",
+            remoteRequirementHint = "* Remote type requires a Clash configuration URL.",
+            submit = "Submit",
+            fileDialogTitle = "Select Clash Config File",
+            httpError = { code -> "Download failed (HTTP $code)" },
+            emptyContentError = "Downloaded configuration is empty",
+            importFailedError = "Import failed"
+        )
+        ProfileResolvedLang.JA -> ProfilesStrings(
+            newProfile = "新規プロファイル",
+            moreAction = "その他",
+            updatedAt = { time -> "$time に更新" },
+            justImportedLocal = "インポート完了 · ローカル",
+            justUpdatedRemote = "更新完了 · リモート",
+            justEdited = "編集済み",
+            optionsTitle = "オプション",
+            editAction = "編集",
+            deleteAction = "削除",
+            editProfileTitle = "プロファイルの編集",
+            nameLabel = "名前",
+            editConfigFileTitle = "設定ファイルを編集",
+            editConfigFileDesc = "Clash 設定ファイルを編集します。",
+            uploadConfigFileTitle = "設定ファイルをアップロード",
+            uploadConfigFileDesc = "ローカルから Clash 設定ファイルをアップロードします。",
+            selectedFilePrefix = { name -> "選択済み：$name" },
+            cancel = "キャンセル",
+            save = "保存",
+            saveConfig = "設定を保存",
+            editYamlTitle = { fileName -> "設定ファイルを編集 - $fileName" },
+            createProfileTitle = "プロファイル作成",
+            localSource = "ローカル",
+            remoteSource = "リモート",
+            pickFileDesc = "設定ファイルを選択",
+            selectedFileHint = { name -> "選択済み：$name" },
+            reselectFileHint = "クリックして別のファイルを選択",
+            localRequirementHint = "* ローカル形式では Clash 設定ファイルのアップロードが必要です。",
+            profileNameLabel = "プロファイル名",
+            profileNamePlaceholder = "例：メインノード",
+            profileUrlLabel = "プロファイル URL",
+            profileUrlPlaceholder = "https://example.com/config.yaml",
+            remoteRequirementHint = "* リモート形式では Clash 設定のリンクが必要です。",
+            submit = "送信",
+            fileDialogTitle = "Clash 設定ファイルを選択",
+            httpError = { code -> "ダウンロード失敗 (HTTP $code)" },
+            emptyContentError = "ダウンロードした設定内容が空です",
+            importFailedError = "インポートに失敗しました"
+        )
+        ProfileResolvedLang.KO -> ProfilesStrings(
+            newProfile = "새 프로필",
+            moreAction = "더보기",
+            updatedAt = { time -> "$time 업데이트됨" },
+            justImportedLocal = "방금 가져옴 · 로컬",
+            justUpdatedRemote = "방금 업데이트됨 · 원격",
+            justEdited = "방금 편집됨",
+            optionsTitle = "옵션",
+            editAction = "편집",
+            deleteAction = "삭제",
+            editProfileTitle = "프로필 편집",
+            nameLabel = "이름",
+            editConfigFileTitle = "설정 파일 편집",
+            editConfigFileDesc = "Clash 설정 파일을 편집합니다.",
+            uploadConfigFileTitle = "설정 파일 업로드",
+            uploadConfigFileDesc = "로컬에서 Clash 설정 파일을 업로드합니다.",
+            selectedFilePrefix = { name -> "선택됨: $name" },
+            cancel = "취소",
+            save = "저장",
+            saveConfig = "설정 저장",
+            editYamlTitle = { fileName -> "설정 파일 편집 - $fileName" },
+            createProfileTitle = "프로필 만들기",
+            localSource = "로컬",
+            remoteSource = "원격",
+            pickFileDesc = "설정 파일 선택",
+            selectedFileHint = { name -> "선택됨: $name" },
+            reselectFileHint = "클릭하여 파일 다시 선택",
+            localRequirementHint = "* 로컬 유형은 Clash 설정 파일 업로드가 필요합니다.",
+            profileNameLabel = "프로필 이름",
+            profileNamePlaceholder = "예: 기본 노드",
+            profileUrlLabel = "프로필 URL",
+            profileUrlPlaceholder = "https://example.com/config.yaml",
+            remoteRequirementHint = "* 원격 유형은 Clash 설정 링크가 필요합니다.",
+            submit = "제출",
+            fileDialogTitle = "Clash 설정 파일 선택",
+            httpError = { code -> "다운로드 실패 (HTTP $code)" },
+            emptyContentError = "다운로드한 설정 내용이 비어 있습니다",
+            importFailedError = "가져오기 실패"
+        )
+        ProfileResolvedLang.ZH_CN -> ProfilesStrings(
+            newProfile = "新配置",
+            moreAction = "更多",
+            updatedAt = { time -> "更新于 $time" },
+            justImportedLocal = "刚刚导入 · 本地",
+            justUpdatedRemote = "刚刚更新 · 远程",
+            justEdited = "刚刚编辑",
+            optionsTitle = "选项",
+            editAction = "编辑",
+            deleteAction = "删除",
+            editProfileTitle = "编辑配置",
+            nameLabel = "名称",
+            editConfigFileTitle = "编辑配置文件",
+            editConfigFileDesc = "编辑 Clash 配置文件。",
+            uploadConfigFileTitle = "上传配置文件",
+            uploadConfigFileDesc = "从本地上传 Clash 配置文件。",
+            selectedFilePrefix = { name -> "已选择：$name" },
+            cancel = "取消",
+            save = "保存",
+            saveConfig = "保存配置",
+            editYamlTitle = { fileName -> "编辑配置文件 - $fileName" },
+            createProfileTitle = "创建配置",
+            localSource = "本地",
+            remoteSource = "远程",
+            pickFileDesc = "选择配置文件",
+            selectedFileHint = { name -> "已选择：$name" },
+            reselectFileHint = "点击重新选择文件",
+            localRequirementHint = "* 本地类型需要您上传一个 Clash 配置。",
+            profileNameLabel = "配置名称",
+            profileNamePlaceholder = "例如：主力节点",
+            profileUrlLabel = "配置 URL",
+            profileUrlPlaceholder = "https://example.com/config.yaml",
+            remoteRequirementHint = "* 远程类型需要您提供一个 Clash 配置的链接。",
+            submit = "提交",
+            fileDialogTitle = "选择 Clash 配置文件",
+            httpError = { code -> "下载失败 (HTTP $code)" },
+            emptyContentError = "下载的配置内容为空",
+            importFailedError = "导入失败"
+        )
+    }
+}
+
 private data class ProfileCardData(
     val id: Int,
     val name: String,
@@ -98,6 +363,33 @@ private data class ProfileCardData(
     val trafficText: String? = null,
     val expireText: String? = null
 )
+
+/**
+ * 暗黑模式配色常量：
+ * - 背景：#141519
+ * - 卡片：#1E2028，次級卡片/彈窗：#1A1C23
+ * - 激活/主藍色：#005CB8，淺藍高亮：#A6C4F0 / #5FA8FF
+ * - 刪除危險色（暗黑模式）：#F87171
+ */
+private object ProfilesDarkPalette {
+    val BgCanvas = Color(0xFF141519)
+    val CardSurface = Color(0xFF1E2028)
+    val CardSurfaceAlt = Color(0xFF1A1C23)
+    val InputSurface = Color(0xFF282B35)
+    val ActiveBlue = Color(0xFF005CB8)
+    val AccentSky = Color(0xFFA6C4F0)
+    val AccentLink = Color(0xFF5FA8FF)
+    val TextPrimary = Color(0xFFF3F5F8)
+    val TextSecondary = Color(0xFFB8C0CC)
+    val BorderMuted = Color(0xFF2B2F3B)
+    val DangerText = Color(0xFFF87171)
+}
+
+@Composable
+private fun profilesColor(light: Color, dark: Color): Color {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return if (isDark) dark else light
+}
 
 fun resolveCoreCfgDir(): File {
     val candidates = listOf(
@@ -216,7 +508,6 @@ fun parseProxyGroupsFromYamlFile(yamlFile: File = File(resolveCoreCfgDir(), "con
                 ProxyGroupItem(
                     name = gName,
                     selectedNode = nodes.first(),
-                    // ✅ 适配最新的 ProxyGroupItem / ProxyNodeItem
                     nodes = nodes.map { ProxyNodeItem(name = it, typeLabel = "Proxy") }
                 )
             )
@@ -236,8 +527,8 @@ fun parseProxyGroupsFromYamlFile(yamlFile: File = File(resolveCoreCfgDir(), "con
     return result
 }
 
-private fun pickYamlFileFromSystem(): File? {
-    val dialog = FileDialog(null as Frame?, "选择 Clash 配置文件", FileDialog.LOAD).apply {
+private fun pickYamlFileFromSystem(dialogTitle: String): File? {
+    val dialog = FileDialog(null as Frame?, dialogTitle, FileDialog.LOAD).apply {
         filenameFilter = FilenameFilter { _, name ->
             name.endsWith(".yaml", ignoreCase = true) || name.endsWith(".yml", ignoreCase = true)
         }
@@ -250,8 +541,13 @@ private fun pickYamlFileFromSystem(): File? {
 
 @Composable
 fun ProfilesPage(
+    languageMode: AppLanguageMode = AppLanguageMode.AUTO,
     onActiveProfileChanged: ((profileName: String?, configFile: File?) -> Unit)? = null
 ) {
+    val resolvedLang = remember(languageMode) { detectProfileLang(languageMode) }
+    val strings = remember(resolvedLang) { profilesStringsFor(resolvedLang) }
+    val locale = remember(languageMode) { languageMode.resolveLocale() }
+
     val profiles = remember { mutableStateListOf<ProfileCardData>() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -271,14 +567,14 @@ fun ProfilesPage(
 
             existing.forEachIndexed { idx, file ->
                 val id = idx + 1
-                val timeStr = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+                val timeStr = SimpleDateFormat("MM-dd HH:mm", locale)
                     .format(Date(file.lastModified()))
                 profiles.add(
                     ProfileCardData(
                         id = id,
                         name = file.nameWithoutExtension,
                         filePath = file.absolutePath,
-                        updatedText = "更新于 $timeStr",
+                        updatedText = strings.updatedAt(timeStr),
                         isRemote = false
                     )
                 )
@@ -298,19 +594,23 @@ fun ProfilesPage(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(profilesColor(MaterialTheme.colorScheme.background, ProfilesDarkPalette.BgCanvas))
     ) {
         if (profiles.isEmpty()) {
             Button(
                 onClick = { showCreateDialog = true },
-                modifier = Modifier.align(Alignment.Center)
+                modifier = Modifier.align(Alignment.Center),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = profilesColor(MaterialTheme.colorScheme.primary, ProfilesDarkPalette.ActiveBlue),
+                    contentColor = Color.White
+                )
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Add,
                     contentDescription = null
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("新配置")
+                Text(strings.newProfile)
             }
         } else {
             LazyVerticalGrid(
@@ -327,6 +627,7 @@ fun ProfilesPage(
                     ProfileCard(
                         profile = profile,
                         isActive = selectedProfileId == profile.id,
+                        moreContentDescription = strings.moreAction,
                         onClick = {
                             selectedProfileId = profile.id
                             val f = File(profile.filePath)
@@ -341,6 +642,7 @@ fun ProfilesPage(
 
                 item(key = "new-profile") {
                     NewProfileCard(
+                        label = strings.newProfile,
                         onClick = { showCreateDialog = true }
                     )
                 }
@@ -350,6 +652,7 @@ fun ProfilesPage(
 
     if (showCreateDialog) {
         CreateProfileDialog(
+            strings = strings,
             onDismiss = { showCreateDialog = false },
             onImportLocal = { selectedFile ->
                 val profilesDir = File(resolveCoreCfgDir(), "profiles").apply { mkdirs() }
@@ -363,7 +666,7 @@ fun ProfilesPage(
                         id = newId,
                         name = displayName,
                         filePath = targetFile.absolutePath,
-                        updatedText = "刚刚导入 · 本地",
+                        updatedText = strings.justImportedLocal,
                         isRemote = false
                     )
                 )
@@ -383,7 +686,7 @@ fun ProfilesPage(
                             }
                             if (conn.responseCode !in 200..299) {
                                 return@withContext Result.failure<File>(
-                                    IllegalStateException("下载失败 (HTTP ${conn.responseCode})")
+                                    IllegalStateException(strings.httpError(conn.responseCode))
                                 )
                             }
                             val content = conn.inputStream.bufferedReader().use { it.readText() }
@@ -391,7 +694,7 @@ fun ProfilesPage(
 
                             if (content.isBlank()) {
                                 return@withContext Result.failure<File>(
-                                    IllegalStateException("下载的配置内容为空")
+                                    IllegalStateException(strings.emptyContentError)
                                 )
                             }
 
@@ -414,7 +717,7 @@ fun ProfilesPage(
                                 id = newId,
                                 name = displayName,
                                 filePath = savedFile.absolutePath,
-                                updatedText = "刚刚更新 · 远程",
+                                updatedText = strings.justUpdatedRemote,
                                 isRemote = true,
                                 sourceUrl = url.trim()
                             )
@@ -425,7 +728,7 @@ fun ProfilesPage(
                         onResult(true, null)
                         showCreateDialog = false
                     }.onFailure { err ->
-                        onResult(false, err.message ?: "导入失败")
+                        onResult(false, err.message ?: strings.importFailedError)
                     }
                 }
             }
@@ -436,13 +739,17 @@ fun ProfilesPage(
 
     // 选项弹窗（编辑 / 删除）
     if (menuProfile != null) {
+        val optionAccent = profilesColor(Color(0xFF28528A), ProfilesDarkPalette.AccentLink)
+        val optionDanger = profilesColor(Color(0xFFC62828), ProfilesDarkPalette.DangerText)
+
         Dialog(onDismissRequest = { showMenuFor = null }) {
             Surface(
                 modifier = Modifier
                     .widthIn(min = 340.dp, max = 400.dp)
                     .fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
-                color = Color(0xFFE9EFFA),
+                color = profilesColor(Color(0xFFE9EFFA), ProfilesDarkPalette.CardSurface),
+                border = BorderStroke(1.dp, profilesColor(Color.Transparent, ProfilesDarkPalette.BorderMuted)),
                 shadowElevation = 6.dp
             ) {
                 Column(
@@ -450,9 +757,9 @@ fun ProfilesPage(
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     Text(
-                        text = "选项",
+                        text = strings.optionsTitle,
                         style = MaterialTheme.typography.titleMedium,
-                        color = Color(0xFF28528A),
+                        color = optionAccent,
                         fontWeight = FontWeight.Medium
                     )
 
@@ -466,6 +773,7 @@ fun ProfilesPage(
                         Column(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
+                                .background(profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt))
                                 .clickable {
                                     showMenuFor = null
                                     editingProfileId = menuProfile.id
@@ -476,14 +784,14 @@ fun ProfilesPage(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Edit,
-                                contentDescription = "编辑",
-                                tint = Color(0xFF28528A),
+                                contentDescription = strings.editAction,
+                                tint = optionAccent,
                                 modifier = Modifier.size(26.dp)
                             )
                             Text(
-                                text = "编辑",
+                                text = strings.editAction,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFF28528A),
+                                color = optionAccent,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -491,6 +799,7 @@ fun ProfilesPage(
                         Column(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
+                                .background(profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt))
                                 .clickable {
                                     File(menuProfile.filePath).delete()
                                     profiles.removeAll { it.id == menuProfile.id }
@@ -514,14 +823,14 @@ fun ProfilesPage(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Delete,
-                                contentDescription = "删除",
-                                tint = Color(0xFFC62828),
+                                contentDescription = strings.deleteAction,
+                                tint = optionDanger,
                                 modifier = Modifier.size(26.dp)
                             )
                             Text(
-                                text = "删除",
+                                text = strings.deleteAction,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFFC62828),
+                                color = optionDanger,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -541,13 +850,19 @@ fun ProfilesPage(
             mutableStateOf<File?>(null)
         }
 
+        val editAccent = profilesColor(Color(0xFF28528A), ProfilesDarkPalette.AccentLink)
+        val editTextPrimary = profilesColor(Color(0xFF1F2937), ProfilesDarkPalette.TextPrimary)
+        val editTextSecondary = profilesColor(Color(0xFF4B5563), ProfilesDarkPalette.TextSecondary)
+        val editBorder = profilesColor(Color(0xFF7B8494), ProfilesDarkPalette.BorderMuted)
+
         Dialog(onDismissRequest = { editingProfileId = null }) {
             Surface(
                 modifier = Modifier
                     .widthIn(min = 380.dp, max = 440.dp)
                     .fillMaxWidth(),
                 shape = RoundedCornerShape(26.dp),
-                color = Color(0xFFF3F6FC),
+                color = profilesColor(Color(0xFFF3F6FC), ProfilesDarkPalette.CardSurface),
+                border = BorderStroke(1.dp, profilesColor(Color.Transparent, ProfilesDarkPalette.BorderMuted)),
                 shadowElevation = 8.dp
             ) {
                 Column(
@@ -555,9 +870,9 @@ fun ProfilesPage(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
-                        text = "编辑配置",
+                        text = strings.editProfileTitle,
                         style = MaterialTheme.typography.headlineSmall,
-                        color = Color(0xFF28528A),
+                        color = editAccent,
                         fontWeight = FontWeight.Normal
                     )
 
@@ -565,14 +880,19 @@ fun ProfilesPage(
                         value = nameInput,
                         onValueChange = { nameInput = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("名称") },
+                        label = { Text(strings.nameLabel) },
                         singleLine = true,
                         shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp),
                         colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color(0xFFDFE4EE),
-                            unfocusedContainerColor = Color(0xFFDFE4EE),
-                            focusedIndicatorColor = Color(0xFF28528A),
-                            unfocusedIndicatorColor = Color(0xFF5A6577)
+                            focusedContainerColor = profilesColor(Color(0xFFDFE4EE), ProfilesDarkPalette.InputSurface),
+                            unfocusedContainerColor = profilesColor(Color(0xFFDFE4EE), ProfilesDarkPalette.InputSurface),
+                            focusedTextColor = editTextPrimary,
+                            unfocusedTextColor = editTextPrimary,
+                            focusedLabelColor = editAccent,
+                            unfocusedLabelColor = editTextSecondary,
+                            cursorColor = editAccent,
+                            focusedIndicatorColor = editAccent,
+                            unfocusedIndicatorColor = editBorder
                         )
                     )
 
@@ -585,8 +905,8 @@ fun ProfilesPage(
                                 editingYamlFile = File(editingProfile.filePath)
                             },
                         shape = RoundedCornerShape(14.dp),
-                        color = Color.Transparent,
-                        border = BorderStroke(1.dp, Color(0xFF7B8494))
+                        color = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
+                        border = BorderStroke(1.dp, editBorder)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -596,20 +916,20 @@ fun ProfilesPage(
                             Icon(
                                 imageVector = Icons.Outlined.Edit,
                                 contentDescription = null,
-                                tint = Color(0xFF3E4859),
+                                tint = profilesColor(Color(0xFF3E4859), ProfilesDarkPalette.AccentSky),
                                 modifier = Modifier.size(22.dp)
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "编辑配置文件",
+                                    text = strings.editConfigFileTitle,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = Color(0xFF1F2937),
+                                    color = editTextPrimary,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = "编辑 Clash 配置文件。",
+                                    text = strings.editConfigFileDesc,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF4B5563)
+                                    color = editTextSecondary
                                 )
                             }
                         }
@@ -620,14 +940,14 @@ fun ProfilesPage(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
-                                val picked = pickYamlFileFromSystem()
+                                val picked = pickYamlFileFromSystem(strings.fileDialogTitle)
                                 if (picked != null) {
                                     replacementFile = picked
                                 }
                             },
                         shape = RoundedCornerShape(14.dp),
-                        color = Color.Transparent,
-                        border = BorderStroke(1.dp, Color(0xFF7B8494))
+                        color = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
+                        border = BorderStroke(1.dp, editBorder)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -637,20 +957,20 @@ fun ProfilesPage(
                             Icon(
                                 imageVector = Icons.Outlined.Add,
                                 contentDescription = null,
-                                tint = Color(0xFF3E4859),
+                                tint = profilesColor(Color(0xFF3E4859), ProfilesDarkPalette.AccentSky),
                                 modifier = Modifier.size(22.dp)
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "上传配置文件",
+                                    text = strings.uploadConfigFileTitle,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = Color(0xFF1F2937),
+                                    color = editTextPrimary,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = replacementFile?.let { "已选择：${it.name}" } ?: "从本地上传 Clash 配置文件。",
+                                    text = replacementFile?.let { strings.selectedFilePrefix(it.name) } ?: strings.uploadConfigFileDesc,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (replacementFile != null) Color(0xFF28528A) else Color(0xFF4B5563),
+                                    color = if (replacementFile != null) editAccent else editTextSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -667,8 +987,8 @@ fun ProfilesPage(
                     ) {
                         TextButton(onClick = { editingProfileId = null }) {
                             Text(
-                                text = "取消",
-                                color = Color(0xFF28528A)
+                                text = strings.cancel,
+                                color = editAccent
                             )
                         }
 
@@ -700,7 +1020,7 @@ fun ProfilesPage(
                                     val updated = editingProfile.copy(
                                         name = cleanBaseName,
                                         filePath = targetFile.absolutePath,
-                                        updatedText = "刚刚编辑"
+                                        updatedText = strings.justEdited
                                     )
                                     profiles[idx] = updated
 
@@ -712,11 +1032,11 @@ fun ProfilesPage(
                                 editingProfileId = null
                             },
                             shape = CircleShape,
-                            border = BorderStroke(1.dp, Color(0xFF7B8494))
+                            border = BorderStroke(1.dp, editBorder)
                         ) {
                             Text(
-                                text = "保存",
-                                color = Color(0xFF28528A),
+                                text = strings.save,
+                                color = editAccent,
                                 modifier = Modifier.padding(horizontal = 8.dp)
                             )
                         }
@@ -732,13 +1052,18 @@ fun ProfilesPage(
         var yamlText by remember(yamlFileToEdit.absolutePath) {
             mutableStateOf(if (yamlFileToEdit.exists()) yamlFileToEdit.readText() else "")
         }
+        val yamlAccent = profilesColor(Color(0xFF28528A), ProfilesDarkPalette.AccentLink)
+        val yamlTextColor = profilesColor(Color(0xFF1F2937), ProfilesDarkPalette.TextPrimary)
+        val yamlBorderColor = profilesColor(Color(0xFFCBD5E1), ProfilesDarkPalette.BorderMuted)
+
         Dialog(onDismissRequest = { editingYamlFile = null }) {
             Surface(
                 modifier = Modifier
                     .widthIn(min = 520.dp, max = 680.dp)
                     .fillMaxWidth(),
                 shape = RoundedCornerShape(22.dp),
-                color = Color.White,
+                color = profilesColor(Color.White, ProfilesDarkPalette.CardSurface),
+                border = BorderStroke(1.dp, profilesColor(Color.Transparent, ProfilesDarkPalette.BorderMuted)),
                 shadowElevation = 8.dp
             ) {
                 Column(
@@ -746,9 +1071,9 @@ fun ProfilesPage(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "编辑配置文件 - ${yamlFileToEdit.name}",
+                        text = strings.editYamlTitle(yamlFileToEdit.name),
                         style = MaterialTheme.typography.titleMedium,
-                        color = Color(0xFF28528A),
+                        color = yamlAccent,
                         fontWeight = FontWeight.SemiBold
                     )
 
@@ -760,7 +1085,15 @@ fun ProfilesPage(
                             .height(340.dp),
                         textStyle = TextStyle(
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp
+                            fontSize = 13.sp,
+                            color = yamlTextColor
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
+                            unfocusedContainerColor = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
+                            focusedBorderColor = yamlAccent,
+                            unfocusedBorderColor = yamlBorderColor,
+                            cursorColor = yamlAccent
                         ),
                         shape = RoundedCornerShape(12.dp)
                     )
@@ -771,7 +1104,7 @@ fun ProfilesPage(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TextButton(onClick = { editingYamlFile = null }) {
-                            Text("取消", color = Color(0xFF28528A))
+                            Text(strings.cancel, color = yamlAccent)
                         }
                         Spacer(Modifier.width(8.dp))
                         Button(
@@ -785,9 +1118,13 @@ fun ProfilesPage(
                                 }
                                 editingYamlFile = null
                             },
-                            shape = CircleShape
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = profilesColor(MaterialTheme.colorScheme.primary, ProfilesDarkPalette.ActiveBlue),
+                                contentColor = Color.White
+                            )
                         ) {
-                            Text("保存配置")
+                            Text(strings.saveConfig)
                         }
                     }
                 }
@@ -800,15 +1137,15 @@ fun ProfilesPage(
 private fun ProfileCard(
     profile: ProfileCardData,
     isActive: Boolean,
+    moreContentDescription: String,
     onClick: () -> Unit,
     onMenuClick: () -> Unit
 ) {
+    val activeBg = profilesColor(Color(0xFF28528A), ProfilesDarkPalette.ActiveBlue)
+    val inactiveBg = profilesColor(MaterialTheme.colorScheme.surface, ProfilesDarkPalette.CardSurface)
+
     val backgroundColor by animateColorAsState(
-        targetValue = if (isActive) {
-            Color(0xFF28528A)
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
+        targetValue = if (isActive) activeBg else inactiveBg,
         label = "profile-background"
     )
 
@@ -816,7 +1153,7 @@ private fun ProfileCard(
         targetValue = if (isActive) {
             Color.White
         } else {
-            MaterialTheme.colorScheme.onSurface
+            profilesColor(MaterialTheme.colorScheme.onSurface, ProfilesDarkPalette.TextPrimary)
         },
         label = "profile-content"
     )
@@ -835,7 +1172,7 @@ private fun ProfileCard(
                 } else {
                     Modifier.border(
                         width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
+                        color = profilesColor(MaterialTheme.colorScheme.outlineVariant, ProfilesDarkPalette.BorderMuted),
                         shape = shape
                     )
                 }
@@ -908,7 +1245,7 @@ private fun ProfileCard(
         ) {
             Icon(
                 imageVector = Icons.Outlined.MoreVert,
-                contentDescription = "更多",
+                contentDescription = moreContentDescription,
                 tint = contentColor,
                 modifier = Modifier.size(20.dp)
             )
@@ -918,6 +1255,7 @@ private fun ProfileCard(
 
 @Composable
 private fun NewProfileCard(
+    label: String,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(14.dp)
@@ -927,10 +1265,10 @@ private fun NewProfileCard(
             .fillMaxWidth()
             .height(104.dp)
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surface)
+            .background(profilesColor(MaterialTheme.colorScheme.surface, ProfilesDarkPalette.CardSurface))
             .border(
                 width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
+                color = profilesColor(MaterialTheme.colorScheme.outlineVariant, ProfilesDarkPalette.BorderMuted),
                 shape = shape
             )
             .clickable(onClick = onClick)
@@ -941,22 +1279,23 @@ private fun NewProfileCard(
         Icon(
             imageVector = Icons.Outlined.Add,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
+            tint = profilesColor(MaterialTheme.colorScheme.primary, ProfilesDarkPalette.AccentLink),
             modifier = Modifier.size(24.dp)
         )
 
         Spacer(Modifier.height(6.dp))
 
         Text(
-            text = "新配置",
+            text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface
+            color = profilesColor(MaterialTheme.colorScheme.onSurface, ProfilesDarkPalette.TextPrimary)
         )
     }
 }
 
 @Composable
 private fun CreateProfileDialog(
+    strings: ProfilesStrings,
     onDismiss: () -> Unit,
     onImportLocal: (File) -> Unit,
     onImportRemote: (name: String, url: String, onResult: (Boolean, String?) -> Unit) -> Unit
@@ -973,13 +1312,19 @@ private fun CreateProfileDialog(
         ProfileSourceType.Remote -> profileUrl.isNotBlank()
     }
 
+    val dialogAccent = profilesColor(MaterialTheme.colorScheme.primary, ProfilesDarkPalette.AccentLink)
+    val dialogTextPrimary = profilesColor(Color(0xFF0E2647), ProfilesDarkPalette.TextPrimary)
+    val dialogTextSecondary = profilesColor(MaterialTheme.colorScheme.onSurfaceVariant, ProfilesDarkPalette.TextSecondary)
+    val dialogBorder = profilesColor(MaterialTheme.colorScheme.outlineVariant, ProfilesDarkPalette.BorderMuted)
+
     Dialog(onDismissRequest = { if (!isLoading) onDismiss() }) {
         Surface(
             modifier = Modifier
                 .widthIn(min = 380.dp, max = 460.dp)
                 .fillMaxWidth(),
             shape = RoundedCornerShape(26.dp),
-            color = Color.White,
+            color = profilesColor(Color.White, ProfilesDarkPalette.CardSurface),
+            border = BorderStroke(1.dp, profilesColor(Color.Transparent, ProfilesDarkPalette.BorderMuted)),
             shadowElevation = 8.dp
         ) {
             Column(
@@ -987,9 +1332,9 @@ private fun CreateProfileDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
-                    text = "创建配置",
+                    text = strings.createProfileTitle,
                     style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = dialogAccent,
                     fontWeight = FontWeight.Normal
                 )
 
@@ -999,7 +1344,7 @@ private fun CreateProfileDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SourceOptionItem(
-                        title = "本地",
+                        title = strings.localSource,
                         selected = selectedType == ProfileSourceType.Local,
                         isLocal = true,
                         modifier = Modifier.weight(1f),
@@ -1010,7 +1355,7 @@ private fun CreateProfileDialog(
                     )
 
                     SourceOptionItem(
-                        title = "远程",
+                        title = strings.remoteSource,
                         selected = selectedType == ProfileSourceType.Remote,
                         isLocal = false,
                         modifier = Modifier.weight(1f),
@@ -1027,9 +1372,14 @@ private fun CreateProfileDialog(
                             .fillMaxWidth()
                             .height(175.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFFD8E5FA))
+                            .background(profilesColor(Color(0xFFD8E5FA), ProfilesDarkPalette.CardSurfaceAlt))
+                            .border(
+                                width = 1.dp,
+                                color = profilesColor(Color.Transparent, ProfilesDarkPalette.BorderMuted),
+                                shape = RoundedCornerShape(16.dp)
+                            )
                             .clickable {
-                                val picked = pickYamlFileFromSystem()
+                                val picked = pickYamlFileFromSystem(strings.fileDialogTitle)
                                 if (picked != null) {
                                     selectedLocalFile = picked
                                     errorMessage = null
@@ -1040,8 +1390,8 @@ private fun CreateProfileDialog(
                         if (selectedLocalFile == null) {
                             Icon(
                                 imageVector = Icons.Outlined.Add,
-                                contentDescription = "选择配置文件",
-                                tint = Color(0xFF0E2647),
+                                contentDescription = strings.pickFileDesc,
+                                tint = profilesColor(Color(0xFF0E2647), ProfilesDarkPalette.AccentSky),
                                 modifier = Modifier.size(32.dp)
                             )
                         } else {
@@ -1053,38 +1403,49 @@ private fun CreateProfileDialog(
                                 Icon(
                                     imageVector = Icons.Outlined.CheckCircle,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = dialogAccent,
                                     modifier = Modifier.size(30.dp)
                                 )
                                 Text(
                                     text = selectedLocalFile!!.name,
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = Color(0xFF0E2647),
+                                    color = dialogTextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "点击重新选择文件",
+                                    text = strings.reselectFileHint,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF28528A)
+                                    color = profilesColor(Color(0xFF28528A), ProfilesDarkPalette.AccentSky)
                                 )
                             }
                         }
                     }
 
                     Text(
-                        text = "* 本地类型需要您上传一个 Clash 配置。",
+                        text = strings.localRequirementHint,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = dialogTextSecondary
                     )
                 } else {
                     OutlinedTextField(
                         value = profileName,
                         onValueChange = { profileName = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("配置名称") },
-                        placeholder = { Text("例如：主力节点") },
+                        label = { Text(strings.profileNameLabel) },
+                        placeholder = { Text(strings.profileNamePlaceholder) },
                         singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
+                            unfocusedContainerColor = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
+                            focusedTextColor = dialogTextPrimary,
+                            unfocusedTextColor = dialogTextPrimary,
+                            focusedLabelColor = dialogAccent,
+                            unfocusedLabelColor = dialogTextSecondary,
+                            focusedBorderColor = dialogAccent,
+                            unfocusedBorderColor = dialogBorder,
+                            cursorColor = dialogAccent
+                        ),
                         shape = RoundedCornerShape(12.dp)
                     )
 
@@ -1095,16 +1456,27 @@ private fun CreateProfileDialog(
                             errorMessage = null
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("配置 URL") },
-                        placeholder = { Text("https://example.com/config.yaml") },
+                        label = { Text(strings.profileUrlLabel) },
+                        placeholder = { Text(strings.profileUrlPlaceholder) },
                         singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
+                            unfocusedContainerColor = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
+                            focusedTextColor = dialogTextPrimary,
+                            unfocusedTextColor = dialogTextPrimary,
+                            focusedLabelColor = dialogAccent,
+                            unfocusedLabelColor = dialogTextSecondary,
+                            focusedBorderColor = dialogAccent,
+                            unfocusedBorderColor = dialogBorder,
+                            cursorColor = dialogAccent
+                        ),
                         shape = RoundedCornerShape(12.dp)
                     )
 
                     Text(
-                        text = "* 远程类型需要您提供一个 Clash 配置的链接。",
+                        text = strings.remoteRequirementHint,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = dialogTextSecondary
                     )
                 }
 
@@ -1112,7 +1484,7 @@ private fun CreateProfileDialog(
                     Text(
                         text = errorMessage!!,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
+                        color = profilesColor(MaterialTheme.colorScheme.error, ProfilesDarkPalette.DangerText)
                     )
                 }
 
@@ -1128,8 +1500,8 @@ private fun CreateProfileDialog(
                         enabled = !isLoading
                     ) {
                         Text(
-                            text = "取消",
-                            color = MaterialTheme.colorScheme.primary
+                            text = strings.cancel,
+                            color = dialogAccent
                         )
                     }
 
@@ -1151,9 +1523,9 @@ private fun CreateProfileDialog(
                         border = BorderStroke(
                             width = 1.dp,
                             color = if (canSubmit) {
-                                MaterialTheme.colorScheme.primary
+                                dialogAccent
                             } else {
-                                MaterialTheme.colorScheme.outlineVariant
+                                dialogBorder
                             }
                         )
                     ) {
@@ -1164,7 +1536,10 @@ private fun CreateProfileDialog(
                             )
                             Spacer(Modifier.width(6.dp))
                         }
-                        Text("提交")
+                        Text(
+                            text = strings.submit,
+                            color = if (canSubmit) dialogAccent else dialogTextSecondary
+                        )
                     }
                 }
             }
@@ -1180,23 +1555,27 @@ private fun SourceOptionItem(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val activeColor = MaterialTheme.colorScheme.primary
+    val activeColor = profilesColor(MaterialTheme.colorScheme.primary, ProfilesDarkPalette.AccentLink)
     val tintColor = if (selected) activeColor else activeColor.copy(alpha = 0.85f)
     val shape = RoundedCornerShape(14.dp)
 
     Column(
         modifier = modifier
             .clip(shape)
-            .background(Color.White)
+            .background(profilesColor(Color.White, ProfilesDarkPalette.CardSurfaceAlt))
             .then(
                 if (selected) {
                     Modifier.border(
                         width = 1.dp,
-                        color = activeColor.copy(alpha = 0.35f),
+                        color = activeColor.copy(alpha = 0.55f),
                         shape = shape
                     )
                 } else {
-                    Modifier
+                    Modifier.border(
+                        width = 1.dp,
+                        color = profilesColor(Color.Transparent, ProfilesDarkPalette.BorderMuted),
+                        shape = shape
+                    )
                 }
             )
             .clickable(
