@@ -10,10 +10,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -57,20 +54,23 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.reid.clash.platform.PlatformLanguage
+import com.reid.clash.platform.ProfileFileManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.reid.clash.platform.ProfileFileManager
-import com.reid.clash.platform.PlatformLanguage
+import kotlin.math.abs
 
 /**
- * 测速任务使用进程级协程作用域：
- * 页面切换/重组时不会取消正在执行的测速。
+ * 測速任務使用進程級協程作用域：
+ * 頁面切換/重組時不會取消正在執行的測速。
  */
 private object ProxyTestTaskScope {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -212,34 +212,28 @@ private fun proxiesColor(light: Color, dark: Color): Color {
 
 private fun loadSavedProxySelections(): Map<String, String> {
     val raw = ProfileFileManager.readProxySelections().trim()
-
     if (!raw.startsWith("{") || !raw.endsWith("}")) {
         return emptyMap()
     }
 
     val body = raw.substring(1, raw.length - 1).trim()
-
     if (body.isEmpty()) return emptyMap()
 
     return runCatching {
         val result = mutableMapOf<String, String>()
-
-        Regex(""""((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"""")
+        Regex(""""((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"\s*""".trim())
             .findAll(body)
             .forEach { m ->
                 val k = m.groupValues[1]
                     .replace("\\\"", "\"")
                     .replace("\\\\", "\\")
-
                 val v = m.groupValues[2]
                     .replace("\\\"", "\"")
                     .replace("\\\\", "\\")
-
                 if (k.isNotBlank()) {
                     result[k] = v
                 }
             }
-
         result
     }.getOrDefault(emptyMap())
 }
@@ -251,14 +245,20 @@ private fun saveProxySelections(selections: Map<String, String>) {
             val ev = v.replace("\\", "\\\\").replace("\"", "\\\"")
             """  "$ek": "$ev""""
         }
-
-        ProfileFileManager.writeProxySelections(
-            "{\n$jsonEntries\n}\n"
-        )
+        ProfileFileManager.writeProxySelections("{\n$jsonEntries\n}\n")
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private fun computeColumns(
+    availableWidth: Dp,
+    spacing: Dp,
+    minCardWidth: Dp,
+    maxColumns: Int = 6
+): Int {
+    if (availableWidth <= 0.dp) return 1
+    return (((availableWidth + spacing) / (minCardWidth + spacing)).toInt()).coerceIn(1, maxColumns)
+}
+
 @Composable
 fun ProxiesPage(
     refreshTriggerKey: Any = 0,
@@ -269,20 +269,15 @@ fun ProxiesPage(
     onSelectProxy: (suspend (groupName: String, nodeName: String) -> Result<Unit>)? = null,
     onTestGroupDelay: (suspend (groupName: String, nodeNames: List<String>) -> Map<String, Long?>)? = null
 ) {
-    val resolvedLang = remember(languageMode) {
-        detectProxyLang(languageMode)
-    }
-
-    val strings = remember(resolvedLang) {
-        proxiesStringsFor(resolvedLang)
-    }
-
+    val resolvedLang = remember(languageMode) { detectProxyLang(languageMode) }
+    val strings = remember(resolvedLang) { proxiesStringsFor(resolvedLang) }
     val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
 
     val isGlobalMode = remember(activeMode) {
         activeMode.equals("GLOBAL", ignoreCase = true) ||
-                activeMode.contains("全局") ||
-                activeMode.contains("全域")
+            activeMode.contains("全局") ||
+            activeMode.contains("全域")
     }
 
     val fallbackGlobalGroups = remember {
@@ -298,104 +293,59 @@ fun ProxiesPage(
         )
     }
 
-    var groups by remember {
-        mutableStateOf(emptyList<ProxyGroupItem>())
-    }
+    var groups by remember { mutableStateOf(emptyList<ProxyGroupItem>()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
 
-    var isLoading by remember {
-        mutableStateOf(true)
-    }
+    var selectedMap by rememberSaveable { mutableStateOf(emptyMap<String, String>()) }
+    var expandedMap by rememberSaveable { mutableStateOf(emptyMap<String, Boolean>()) }
+    var delaysMap by rememberSaveable { mutableStateOf(emptyMap<String, Long?>()) }
 
-    var statusMessage by remember {
-        mutableStateOf<String?>(null)
-    }
-
-    var selectedMap by rememberSaveable {
-        mutableStateOf(emptyMap<String, String>())
-    }
-
-    var expandedMap by rememberSaveable {
-        mutableStateOf(emptyMap<String, Boolean>())
-    }
-
-    var delaysMap by rememberSaveable {
-        mutableStateOf(emptyMap<String, Long?>())
-    }
-
-    val testingGroupSet = remember {
-        mutableStateListOf<String>()
-    }
-
-    val testingNodeSet = remember {
-        mutableStateListOf<String>()
-    }
+    val testingGroupSet = remember { mutableStateListOf<String>() }
+    val testingNodeSet = remember { mutableStateListOf<String>() }
 
     LaunchedEffect(Unit) {
-        val saved = withContext(Dispatchers.Default) {
-            loadSavedProxySelections()
-        }
-
+        val saved = withContext(Dispatchers.Default) { loadSavedProxySelections() }
         if (saved.isNotEmpty()) {
             selectedMap = saved + selectedMap
         }
     }
 
-    fun processGroups(
-        loaded: List<ProxyGroupItem>
-    ): List<ProxyGroupItem> {
+    fun processGroups(loaded: List<ProxyGroupItem>): List<ProxyGroupItem> {
         var result = loaded
-
         if (isGlobalMode) {
-            if (result.none {
-                    it.name.equals("GLOBAL", ignoreCase = true)
-                }
-            ) {
-                val allNodes = result
-                    .flatMap { it.nodes }
-                    .distinctBy { it.name }
-
+            if (result.none { it.name.equals("GLOBAL", ignoreCase = true) }) {
+                val allNodes = result.flatMap { it.nodes }.distinctBy { it.name }
                 if (allNodes.isNotEmpty()) {
                     val globalGroup = ProxyGroupItem(
                         name = "GLOBAL",
                         selectedNode = allNodes.first().name,
                         nodes = allNodes
                     )
-
                     result = listOf(globalGroup) + result
                 }
             } else {
-                val (globals, others) = result.partition {
-                    it.name.equals("GLOBAL", ignoreCase = true)
-                }
-
+                val (globals, others) = result.partition { it.name.equals("GLOBAL", ignoreCase = true) }
                 result = globals + others
             }
         } else {
-            result = result.filter {
-                !it.name.equals("GLOBAL", ignoreCase = true)
-            }
+            result = result.filter { !it.name.equals("GLOBAL", ignoreCase = true) }
         }
-
         return result
     }
 
     fun applyLoadedGroups(loaded: List<ProxyGroupItem>) {
         val ordered = processGroups(loaded)
-
         groups = ordered
 
         val nextSelected = selectedMap.toMutableMap()
         val nextExpanded = expandedMap.toMutableMap()
+        val nextDelays = delaysMap.toMutableMap()
 
         ordered.forEachIndexed { index, group ->
-
-            if (
-                !nextSelected.containsKey(group.name) ||
-                nextSelected[group.name].isNullOrBlank()
-            ) {
+            if (!nextSelected.containsKey(group.name) || nextSelected[group.name].isNullOrBlank()) {
                 nextSelected[group.name] = group.selectedNode
             }
-
             if (!nextExpanded.containsKey(group.name)) {
                 nextExpanded[group.name] = if (isGlobalMode) {
                     group.name.equals("GLOBAL", ignoreCase = true)
@@ -403,26 +353,21 @@ fun ProxiesPage(
                     index == 0
                 }
             }
-
             group.nodes.forEach { node ->
-                if (
-                    node.delayMs != null &&
-                    !delaysMap.containsKey("${group.name}::${node.name}")
-                ) {
-                    delaysMap = delaysMap.toMutableMap().apply {
-                        this["${group.name}::${node.name}"] = node.delayMs
-                    }
+                val delayKey = "${group.name}::${node.name}"
+                if (node.delayMs != null && !nextDelays.containsKey(delayKey)) {
+                    nextDelays[delayKey] = node.delayMs
                 }
             }
         }
 
         selectedMap = nextSelected
         expandedMap = nextExpanded
+        delaysMap = nextDelays
     }
 
     suspend fun refreshFromCore(showLoading: Boolean = true) {
         statusMessage = null
-
         if (showLoading && groups.isEmpty()) {
             isLoading = true
         }
@@ -430,10 +375,8 @@ fun ProxiesPage(
         var hasLocalData = false
 
         val yamlText = ProfileFileManager.readActiveConfig()
-
         if (!yamlText.isNullOrBlank()) {
             val localGroups = parseProxyGroupsFromYaml(yamlText)
-
             if (localGroups.isNotEmpty()) {
                 applyLoadedGroups(localGroups)
                 hasLocalData = true
@@ -442,13 +385,10 @@ fun ProxiesPage(
         }
 
         val fetcher = onFetchGroups
-
         if (fetcher != null && hasActiveProfile) {
             val result = fetcher()
-
             if (result.isSuccess) {
                 val loaded = result.getOrNull().orEmpty()
-
                 if (loaded.isNotEmpty()) {
                     applyLoadedGroups(loaded)
                 }
@@ -468,7 +408,6 @@ fun ProxiesPage(
                 }
             }
         }
-
         isLoading = false
     }
 
@@ -477,109 +416,54 @@ fun ProxiesPage(
     }
 
     val showEmptyGroupBadge = !isLoading && groups.isEmpty()
-
     val scrollState = rememberScrollState()
 
-    var isDraggingScrollbar by remember {
-        mutableStateOf(false)
-    }
+    var isDraggingScrollbar by remember { mutableStateOf(false) }
+    var scrollbarHeightPx by remember { mutableIntStateOf(1) }
 
-    var scrollbarHeightPx by remember {
-        mutableIntStateOf(1)
-    }
+    val groupHeaderWindowPositions = remember { mutableStateMapOf<String, Float>() }
+    val groupHeaderWindowBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
+    val groupNodeWindowBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
+    var containerTopY by remember { mutableStateOf(0f) }
 
-    val groupHeaderWindowPositions = remember {
-        mutableStateMapOf<String, Float>()
-    }
-
-    val groupHeaderWindowBounds = remember {
-        mutableStateMapOf<String, Pair<Float, Float>>()
-    }
-
-    val groupNodeWindowBounds = remember {
-        mutableStateMapOf<String, Pair<Float, Float>>()
-    }
-
-    var containerTopY by remember {
-        mutableStateOf(0f)
-    }
+    // 僅在跨越整數列數時才更新 columns，避免拖動每一幀都重排卡片
+    var columns by remember { mutableIntStateOf(1) }
 
     val currentStickyGroup by remember {
         derivedStateOf {
             val threshold = containerTopY + 52f
-
             groups
+                .filter { group -> expandedMap[group.name] == true }
                 .filter { group ->
-                    expandedMap[group.name] == true
-                }
-                .filter { group ->
-
                     val headerY = groupHeaderWindowPositions[group.name]
                     val headerBounds = groupHeaderWindowBounds[group.name]
                     val nodeBounds = groupNodeWindowBounds[group.name]
-
                     headerY != null &&
-                            headerBounds != null &&
-                            nodeBounds != null &&
-                            headerBounds.second <= containerTopY + 12f &&
-                            nodeBounds.second > threshold
+                        headerBounds != null &&
+                        nodeBounds != null &&
+                        headerBounds.second <= containerTopY + 12f &&
+                        nodeBounds.second > threshold
                 }
-                .maxByOrNull { group ->
-                    groupHeaderWindowPositions[group.name]
-                        ?: Float.NEGATIVE_INFINITY
-                }
+                .maxByOrNull { group -> groupHeaderWindowPositions[group.name] ?: Float.NEGATIVE_INFINITY }
                 ?.name
         }
     }
 
-    val pageBgColor = proxiesColor(
-        Color(0xFFFAFBFD),
-        ProxiesDarkPalette.BgCanvas
-    )
-
-    val selectedNodeBg = proxiesColor(
-        Color(0xFF56606D),
-        ProxiesDarkPalette.ActiveBlue
-    )
-
-    val unselectedNodeBg = proxiesColor(
-        Color(0xFFF8FAFC),
-        ProxiesDarkPalette.CardSurface
-    )
-
-    val unselectedNodeBorder = proxiesColor(
-        Color(0xFFD6E3FF),
-        ProxiesDarkPalette.BorderMuted
-    )
-
-    val nodePrimaryText = proxiesColor(
-        Color(0xFF1E293B),
-        ProxiesDarkPalette.TextPrimary
-    )
-
-    val nodeSecondaryText = proxiesColor(
-        Color(0xFF334155),
-        ProxiesDarkPalette.TextSecondary
-    )
-
-    val nodeAccentColor = proxiesColor(
-        Color(0xFF1E56C6),
-        ProxiesDarkPalette.AccentLink
-    )
-
-    val refreshIconTint = proxiesColor(
-        Color(0xFF1D4ED8),
-        ProxiesDarkPalette.AccentLink
-    )
+    val pageBgColor = proxiesColor(Color(0xFFFAFBFD), ProxiesDarkPalette.BgCanvas)
+    val selectedNodeBg = proxiesColor(Color(0xFF56606D), ProxiesDarkPalette.ActiveBlue)
+    val unselectedNodeBg = proxiesColor(Color(0xFFF8FAFC), ProxiesDarkPalette.CardSurface)
+    val unselectedNodeBorder = proxiesColor(Color(0xFFD6E3FF), ProxiesDarkPalette.BorderMuted)
+    val nodePrimaryText = proxiesColor(Color(0xFF1E293B), ProxiesDarkPalette.TextPrimary)
+    val nodeSecondaryText = proxiesColor(Color(0xFF334155), ProxiesDarkPalette.TextSecondary)
+    val nodeAccentColor = proxiesColor(Color(0xFF1E56C6), ProxiesDarkPalette.AccentLink)
+    val refreshIconTint = proxiesColor(Color(0xFF1D4ED8), ProxiesDarkPalette.AccentLink)
 
     Row(
         modifier = Modifier
             .fillMaxSize()
             .background(pageBgColor)
     ) {
-
         if (showEmptyGroupBadge) {
-
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -588,54 +472,33 @@ fun ProxiesPage(
             ) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = proxiesColor(
-                        Color(0xFF56606D),
-                        ProxiesDarkPalette.CardSurface
-                    ),
+                    color = proxiesColor(Color(0xFF56606D), ProxiesDarkPalette.CardSurface),
                     border = BorderStroke(
                         1.dp,
-                        proxiesColor(
-                            Color.Transparent,
-                            ProxiesDarkPalette.BorderMuted
-                        )
+                        proxiesColor(Color.Transparent, ProxiesDarkPalette.BorderMuted)
                     )
                 ) {
                     Text(
                         text = statusMessage ?: strings.noProxyGroups,
-                        color = proxiesColor(
-                            Color.White,
-                            ProxiesDarkPalette.TextPrimary
-                        ),
+                        color = proxiesColor(Color.White, ProxiesDarkPalette.TextPrimary),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Normal,
-                        modifier = Modifier.padding(
-                            horizontal = 24.dp,
-                            vertical = 14.dp
-                        )
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp)
                     )
                 }
             }
-
         } else {
-
-            // =====================================================
-            // 页面主区域
-            // =====================================================
-
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .onGloballyPositioned {
-                        containerTopY = it.positionInWindow().y
+                    .onGloballyPositioned { coords ->
+                        val nextTop = coords.positionInWindow().y
+                        if (abs(nextTop - containerTopY) > 2f) {
+                            containerTopY = nextTop
+                        }
                     }
             ) {
-
-                // =================================================
-                // 核心修改：
-                // 最大宽度 820dp，超宽时整个内容居中
-                // =================================================
-
                 Box(
                     modifier = Modifier
                         .widthIn(max = 820.dp)
@@ -643,97 +506,82 @@ fun ProxiesPage(
                         .fillMaxHeight()
                         .align(Alignment.TopCenter)
                 ) {
-
-                    // =================================================
-                    // 节点列表
-                    // =================================================
+                    val spacing = 8.dp
+                    val minCardWidth = 180.dp
 
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(scrollState)
-                            .padding(
-                                start = 18.dp,
-                                end = 12.dp,
-                                top = 52.dp,
-                                bottom = 20.dp
-                            ),
+                            .padding(start = 18.dp, end = 12.dp, top = 52.dp, bottom = 20.dp)
+                            .onSizeChanged { size ->
+                                val wDp = with(density) { size.width.toDp() }
+                                val nextCols = computeColumns(
+                                    availableWidth = wDp,
+                                    spacing = spacing,
+                                    minCardWidth = minCardWidth,
+                                    maxColumns = 6
+                                )
+                                if (nextCols != columns) {
+                                    columns = nextCols
+                                }
+                            },
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-
                         groups.forEach { group ->
-
-                            val currentSelected =
-                                selectedMap[group.name] ?: group.selectedNode
-
-                            val isExpanded =
-                                expandedMap[group.name] ?: true
-
-                            val isTesting =
-                                testingGroupSet.contains(group.name)
+                            val currentSelected = selectedMap[group.name] ?: group.selectedNode
+                            val isExpanded = expandedMap[group.name] ?: true
+                            val isTesting = testingGroupSet.contains(group.name)
 
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .onGloballyPositioned { coords ->
-                                        groupHeaderWindowPositions[group.name] =
-                                            coords.positionInWindow().y
+                                        val y = coords.positionInWindow().y
+                                        val prev = groupHeaderWindowPositions[group.name]
+                                        if (prev == null || abs(y - prev) > 2f) {
+                                            groupHeaderWindowPositions[group.name] = y
+                                        }
                                     },
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-
-                                // =====================================
-                                // 代理组标题
-                                // =====================================
-
                                 Box(
                                     modifier = Modifier.onGloballyPositioned { coords ->
                                         val top = coords.positionInWindow().y
-
-                                        groupHeaderWindowBounds[group.name] =
-                                            top to (top + coords.size.height)
+                                        val bottom = top + coords.size.height
+                                        val prev = groupHeaderWindowBounds[group.name]
+                                        if (
+                                            prev == null ||
+                                            abs(top - prev.first) > 2f ||
+                                            abs(bottom - prev.second) > 2f
+                                        ) {
+                                            groupHeaderWindowBounds[group.name] = top to bottom
+                                        }
                                     }
                                 ) {
-
                                     GroupHeader(
                                         group = group,
                                         currentSelected = currentSelected,
                                         isExpanded = isExpanded,
                                         testContentDescription = strings.testAction,
                                         expandContentDescription = strings.toggleExpandAction,
-
                                         onToggleExpand = {
-                                            expandedMap =
-                                                expandedMap.toMutableMap().apply {
-                                                    this[group.name] = !isExpanded
-                                                }
-                                        },
-
-                                        onTestGroup = {
-
-                                            val tester = onTestGroupDelay
-                                                ?: return@GroupHeader
-
-                                            if (isTesting) {
-                                                return@GroupHeader
+                                            expandedMap = expandedMap.toMutableMap().apply {
+                                                this[group.name] = !isExpanded
                                             }
-
+                                        },
+                                        onTestGroup = {
+                                            val tester = onTestGroupDelay ?: return@GroupHeader
+                                            if (isTesting) return@GroupHeader
                                             testingGroupSet.add(group.name)
-
                                             ProxyTestTaskScope.scope.launch {
                                                 try {
-                                                    val results = tester(
-                                                        group.name,
-                                                        group.nodes.map { it.name }
-                                                    )
-
-                                                    delaysMap =
-                                                        delaysMap.toMutableMap().apply {
-                                                            results.forEach { (nodeName, ms) ->
-                                                                this["${group.name}::$nodeName"] = ms
-                                                            }
+                                                    val results = tester(group.name, group.nodes.map { it.name })
+                                                    delaysMap = delaysMap.toMutableMap().apply {
+                                                        results.forEach { (nodeName, ms) ->
+                                                            this["${group.name}::$nodeName"] = ms
                                                         }
-
+                                                    }
                                                 } finally {
                                                     testingGroupSet.remove(group.name)
                                                 }
@@ -742,248 +590,157 @@ fun ProxiesPage(
                                     )
                                 }
 
-                                // =====================================
-                                // 节点列表
-                                // =====================================
-
-                                AnimatedVisibility(
-                                    visible = isExpanded
-                                ) {
-
-                                    BoxWithConstraints(
+                                AnimatedVisibility(visible = isExpanded) {
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .onGloballyPositioned { coords ->
-
                                                 val top = coords.positionInWindow().y
-
-                                                groupNodeWindowBounds[group.name] =
-                                                    top to (top + coords.size.height)
-                                            }
-                                    ) {
-
-                                        val spacing = 8.dp
-                                        val minCardWidth = 180.dp
-
-                                        // 自动计算每行列数
-                                        val columns = (
-                                                (maxWidth + spacing) /
-                                                        (minCardWidth + spacing)
-                                                ).toInt().coerceIn(1, 6)
-
-                                        // 均分卡片宽度
-                                        val cardWidth = (
-                                                maxWidth -
-                                                        spacing * (columns - 1)
-                                                ) / columns
-
-                                        FlowRow(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(spacing),
-                                            verticalArrangement = Arrangement.spacedBy(spacing)
-                                        ) {
-
-                                            group.nodes.forEach { node ->
-
-                                                val isSelected =
-                                                    currentSelected.equals(
-                                                        node.name,
-                                                        ignoreCase = true
-                                                    )
-
-                                                val delayMs =
-                                                    delaysMap["${group.name}::${node.name}"]
-                                                        ?: node.delayMs
-
-                                                val displayTitle = when (node.name.uppercase()) {
-                                                    "DIRECT" -> strings.directTitle
-                                                    "REJECT" -> strings.rejectTitle
-                                                    else -> node.name
+                                                val bottom = top + coords.size.height
+                                                val prev = groupNodeWindowBounds[group.name]
+                                                if (
+                                                    prev == null ||
+                                                    abs(top - prev.first) > 2f ||
+                                                    abs(bottom - prev.second) > 2f
+                                                ) {
+                                                    groupNodeWindowBounds[group.name] = top to bottom
                                                 }
+                                            },
+                                        verticalArrangement = Arrangement.spacedBy(spacing)
+                                    ) {
+                                        val rows = group.nodes.chunked(columns.coerceAtLeast(1))
+                                        rows.forEach { rowNodes ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(spacing)
+                                            ) {
+                                                rowNodes.forEach { node ->
+                                                    val isSelected = currentSelected.equals(node.name, ignoreCase = true)
+                                                    val delayMs = delaysMap["${group.name}::${node.name}"] ?: node.delayMs
+                                                    val displayTitle = when (node.name.uppercase()) {
+                                                        "DIRECT" -> strings.directTitle
+                                                        "REJECT" -> strings.rejectTitle
+                                                        else -> node.name
+                                                    }
 
-                                                Surface(
-                                                    onClick = {
-
-                                                        val updatedMap =
-                                                            selectedMap.toMutableMap().apply {
+                                                    Surface(
+                                                        onClick = {
+                                                            val updatedMap = selectedMap.toMutableMap().apply {
                                                                 this[group.name] = node.name
                                                             }
-
-                                                        selectedMap = updatedMap
-
-                                                        coroutineScope.launch(Dispatchers.IO) {
-                                                            saveProxySelections(updatedMap)
-                                                        }
-
-                                                        val selector = onSelectProxy
-
-                                                        if (selector != null) {
-                                                            coroutineScope.launch {
-                                                                runCatching {
-                                                                    selector(
-                                                                        group.name,
-                                                                        node.name
-                                                                    )
+                                                            selectedMap = updatedMap
+                                                            coroutineScope.launch(Dispatchers.IO) {
+                                                                saveProxySelections(updatedMap)
+                                                            }
+                                                            val selector = onSelectProxy
+                                                            if (selector != null) {
+                                                                coroutineScope.launch {
+                                                                    runCatching { selector(group.name, node.name) }
                                                                 }
                                                             }
-                                                        }
-                                                    },
-
-                                                    shape = RoundedCornerShape(12.dp),
-
-                                                    color = if (isSelected) {
-                                                        selectedNodeBg
-                                                    } else {
-                                                        unselectedNodeBg
-                                                    },
-
-                                                    border = if (isSelected) {
-                                                        BorderStroke(
-                                                            1.dp,
-                                                            proxiesColor(
-                                                                Color.Transparent,
-                                                                ProxiesDarkPalette.BorderBlue
+                                                        },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = if (isSelected) selectedNodeBg else unselectedNodeBg,
+                                                        border = if (isSelected) {
+                                                            BorderStroke(
+                                                                1.dp,
+                                                                proxiesColor(Color.Transparent, ProxiesDarkPalette.BorderBlue)
                                                             )
-                                                        )
-                                                    } else {
-                                                        BorderStroke(
-                                                            1.dp,
-                                                            unselectedNodeBorder
-                                                        )
-                                                    },
-
-                                                    modifier = Modifier
-                                                        .width(cardWidth)
-                                                        .height(104.dp)
-
-                                                ) {
-
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .padding(
-                                                                horizontal = 14.dp,
-                                                                vertical = 12.dp
-                                                            )
-                                                    ) {
-
-                                                        Column(
-                                                            modifier = Modifier.align(
-                                                                Alignment.TopStart
-                                                            )
-                                                        ) {
-
-                                                            Text(
-                                                                text = displayTitle,
-                                                                color = if (isSelected) {
-                                                                    Color.White
-                                                                } else {
-                                                                    nodePrimaryText
-                                                                },
-                                                                style = MaterialTheme.typography.titleMedium,
-                                                                fontWeight = FontWeight.Normal,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-
-                                                            Spacer(
-                                                                Modifier.height(4.dp)
-                                                            )
-
-                                                            Text(
-                                                                text = node.name,
-                                                                color = if (isSelected) {
-                                                                    Color.White.copy(alpha = 0.9f)
-                                                                } else {
-                                                                    nodeSecondaryText
-                                                                },
-                                                                style = MaterialTheme.typography.labelLarge,
-                                                                fontWeight = FontWeight.Normal,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                        }
-
-                                                        val accentColor = if (isSelected) {
-                                                            Color.White
                                                         } else {
-                                                            nodeAccentColor
-                                                        }
-
-                                                        val nodeKey =
-                                                            "${group.name}::${node.name}"
-
-                                                        val delayText = when {
-                                                            testingNodeSet.contains(nodeKey) -> "..."
-                                                            delayMs == null -> null
-                                                            delayMs < 0L -> strings.timeoutLabel
-                                                            else -> "${delayMs}ms"
-                                                        }
-
-                                                        if (delayText != null) {
-                                                            Text(
-                                                                text = delayText,
-                                                                color = accentColor,
-                                                                style = MaterialTheme.typography.labelMedium,
-                                                                fontWeight = FontWeight.Medium,
-                                                                modifier = Modifier.align(
-                                                                    Alignment.BottomStart
-                                                                )
-                                                            )
-                                                        }
-
-                                                        // =============================
-                                                        // 单节点测速按钮
-                                                        // =============================
-
+                                                            BorderStroke(1.dp, unselectedNodeBorder)
+                                                        },
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .height(104.dp)
+                                                    ) {
                                                         Box(
-                                                            contentAlignment = Alignment.Center,
                                                             modifier = Modifier
-                                                                .align(Alignment.BottomEnd)
-                                                                .size(28.dp)
-                                                                .clip(CircleShape)
-                                                                .clickable {
+                                                                .fillMaxSize()
+                                                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                                        ) {
+                                                            Column(
+                                                                modifier = Modifier.align(Alignment.TopStart)
+                                                            ) {
+                                                                Text(
+                                                                    text = displayTitle,
+                                                                    color = if (isSelected) Color.White else nodePrimaryText,
+                                                                    style = MaterialTheme.typography.titleMedium,
+                                                                    fontWeight = FontWeight.Normal,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Spacer(Modifier.height(4.dp))
+                                                                Text(
+                                                                    text = node.name,
+                                                                    color = if (isSelected) {
+                                                                        Color.White.copy(alpha = 0.9f)
+                                                                    } else {
+                                                                        nodeSecondaryText
+                                                                    },
+                                                                    style = MaterialTheme.typography.labelLarge,
+                                                                    fontWeight = FontWeight.Normal,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
 
-                                                                    val tester =
-                                                                        onTestGroupDelay
-                                                                            ?: return@clickable
+                                                            val accentColor = if (isSelected) Color.White else nodeAccentColor
+                                                            val nodeKey = "${group.name}::${node.name}"
 
-                                                                    if (
-                                                                        testingNodeSet.contains(
-                                                                            nodeKey
-                                                                        )
-                                                                    ) {
-                                                                        return@clickable
-                                                                    }
+                                                            val delayText = when {
+                                                                testingNodeSet.contains(nodeKey) -> "..."
+                                                                isTesting && delayMs == null -> "..."
+                                                                delayMs == null -> null
+                                                                delayMs < 0L -> strings.timeoutLabel
+                                                                else -> "${delayMs}ms"
+                                                            }
 
-                                                                    testingNodeSet.add(nodeKey)
+                                                            if (delayText != null) {
+                                                                Text(
+                                                                    text = delayText,
+                                                                    color = accentColor,
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    fontWeight = FontWeight.Medium,
+                                                                    modifier = Modifier.align(Alignment.BottomStart)
+                                                                )
+                                                            }
 
-                                                                    ProxyTestTaskScope.scope.launch {
-                                                                        try {
-
-                                                                            val results = tester(
-                                                                                group.name,
-                                                                                listOf(node.name)
-                                                                            )
-
-                                                                            delaysMap =
-                                                                                delaysMap.toMutableMap().apply {
-                                                                                    this[nodeKey] =
-                                                                                        results[node.name]
+                                                            Box(
+                                                                contentAlignment = Alignment.Center,
+                                                                modifier = Modifier
+                                                                    .align(Alignment.BottomEnd)
+                                                                    .size(28.dp)
+                                                                    .clip(CircleShape)
+                                                                    .clickable {
+                                                                        val tester = onTestGroupDelay ?: return@clickable
+                                                                        if (testingNodeSet.contains(nodeKey)) return@clickable
+                                                                        testingNodeSet.add(nodeKey)
+                                                                        ProxyTestTaskScope.scope.launch {
+                                                                            try {
+                                                                                val results = tester(group.name, listOf(node.name))
+                                                                                delaysMap = delaysMap.toMutableMap().apply {
+                                                                                    this[nodeKey] = results[node.name]
                                                                                 }
-
-                                                                        } finally {
-                                                                            testingNodeSet.remove(nodeKey)
+                                                                            } finally {
+                                                                                testingNodeSet.remove(nodeKey)
+                                                                            }
                                                                         }
                                                                     }
-                                                                }
-                                                        ) {
-
-                                                            LightningBoltIcon(
-                                                                tint = accentColor,
-                                                                modifier = Modifier.size(17.dp)
-                                                            )
+                                                            ) {
+                                                                LightningBoltIcon(
+                                                                    tint = accentColor,
+                                                                    modifier = Modifier.size(17.dp)
+                                                                )
+                                                            }
                                                         }
+                                                    }
+                                                }
+
+                                                // 最後一行不足 columns 時補齊佔位，讓卡片維持與整行一致的寬度
+                                                val missing = columns - rowNodes.size
+                                                if (missing > 0) {
+                                                    repeat(missing) {
+                                                        Spacer(modifier = Modifier.weight(1f))
                                                     }
                                                 }
                                             }
@@ -994,111 +751,63 @@ fun ProxiesPage(
                         }
                     }
 
-                    // =================================================
-                    // 右上角刷新按钮
-                    // =================================================
-
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(
-                                top = 12.dp,
-                                end = 28.dp
-                            ),
+                            .padding(top = 12.dp, end = 28.dp),
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-
                         FilterLinesIcon(
                             tint = refreshIconTint,
                             modifier = Modifier
                                 .size(18.dp)
                                 .clickable {
-                                    coroutineScope.launch {
-                                        refreshFromCore(showLoading = true)
-                                    }
+                                    coroutineScope.launch { refreshFromCore(showLoading = true) }
                                 }
                         )
                     }
 
-                    // =================================================
-                    // 顶部悬浮代理组
-                    // =================================================
-
-                    val stickyGroup = groups.find {
-                        it.name == currentStickyGroup
-                    }
-
+                    val stickyGroup = groups.find { it.name == currentStickyGroup }
                     if (stickyGroup != null) {
-
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(
-                                    start = 18.dp,
-                                    end = 12.dp,
-                                    top = 12.dp
-                                )
+                                .padding(start = 18.dp, end = 12.dp, top = 12.dp)
                         ) {
-
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(pageBgColor)
                                     .padding(bottom = 4.dp)
                             ) {
-
                                 GroupHeader(
                                     group = stickyGroup,
-
-                                    currentSelected =
-                                        selectedMap[stickyGroup.name]
-                                            ?: stickyGroup.selectedNode,
-
-                                    isExpanded =
-                                        expandedMap[stickyGroup.name] ?: true,
-
+                                    currentSelected = selectedMap[stickyGroup.name] ?: stickyGroup.selectedNode,
+                                    isExpanded = expandedMap[stickyGroup.name] ?: true,
                                     testContentDescription = strings.testAction,
                                     expandContentDescription = strings.toggleExpandAction,
-
                                     onToggleExpand = {
-                                        expandedMap =
-                                            expandedMap.toMutableMap().apply {
-                                                this[stickyGroup.name] =
-                                                    !(expandedMap[stickyGroup.name] ?: true)
-                                            }
-                                    },
-
-                                    onTestGroup = {
-
-                                        val tester = onTestGroupDelay
-                                            ?: return@GroupHeader
-
-                                        val isTesting =
-                                            testingGroupSet.contains(stickyGroup.name)
-
-                                        if (isTesting) {
-                                            return@GroupHeader
+                                        expandedMap = expandedMap.toMutableMap().apply {
+                                            this[stickyGroup.name] = !(expandedMap[stickyGroup.name] ?: true)
                                         }
-
+                                    },
+                                    onTestGroup = {
+                                        val tester = onTestGroupDelay ?: return@GroupHeader
+                                        val isTesting = testingGroupSet.contains(stickyGroup.name)
+                                        if (isTesting) return@GroupHeader
                                         testingGroupSet.add(stickyGroup.name)
-
                                         ProxyTestTaskScope.scope.launch {
                                             try {
-
                                                 val results = tester(
                                                     stickyGroup.name,
                                                     stickyGroup.nodes.map { it.name }
                                                 )
-
-                                                delaysMap =
-                                                    delaysMap.toMutableMap().apply {
-                                                        results.forEach { (nodeName, ms) ->
-                                                            this["${stickyGroup.name}::$nodeName"] =
-                                                                ms
-                                                        }
+                                                delaysMap = delaysMap.toMutableMap().apply {
+                                                    results.forEach { (nodeName, ms) ->
+                                                        this["${stickyGroup.name}::$nodeName"] = ms
                                                     }
-
+                                                }
                                             } finally {
                                                 testingGroupSet.remove(stickyGroup.name)
                                             }
@@ -1112,86 +821,37 @@ fun ProxiesPage(
             }
         }
 
-        // =============================================================
-        // 右侧独立滚动条
-        // =============================================================
-
-        val trackDefault = proxiesColor(
-            Color(0xFFF1F5F9),
-            ProxiesDarkPalette.ScrollTrackDark
-        )
-
-        val trackActive = proxiesColor(
-            Color(0xFFE0EAFF),
-            ProxiesDarkPalette.CardSurface
-        )
-
-        val thumbDefault = proxiesColor(
-            Color(0xFFBFD2FF),
-            ProxiesDarkPalette.ScrollThumbDark
-        )
-
-        val thumbActive = proxiesColor(
-            Color(0xFF1E56C6),
-            ProxiesDarkPalette.AccentLink
-        )
+        val trackDefault = proxiesColor(Color(0xFFF1F5F9), ProxiesDarkPalette.ScrollTrackDark)
+        val trackActive = proxiesColor(Color(0xFFE0EAFF), ProxiesDarkPalette.CardSurface)
+        val thumbDefault = proxiesColor(Color(0xFFBFD2FF), ProxiesDarkPalette.ScrollThumbDark)
+        val thumbActive = proxiesColor(Color(0xFF1E56C6), ProxiesDarkPalette.AccentLink)
 
         Canvas(
             modifier = Modifier
                 .width(24.dp)
                 .fillMaxHeight()
-                .padding(
-                    top = 38.dp,
-                    bottom = 14.dp,
-                    start = 4.dp,
-                    end = 8.dp
-                )
-                .onSizeChanged {
-                    scrollbarHeightPx = it.height.coerceAtLeast(1)
-                }
+                .padding(top = 38.dp, bottom = 14.dp, start = 4.dp, end = 8.dp)
+                .onSizeChanged { scrollbarHeightPx = it.height.coerceAtLeast(1) }
                 .draggable(
                     orientation = Orientation.Vertical,
-
                     state = rememberDraggableState { dragAmount ->
-
                         val maxScroll = scrollState.maxValue
-
-                        if (
-                            maxScroll > 0 &&
-                            scrollbarHeightPx > 0
-                        ) {
-
-                            val scrollDelta =
-                                dragAmount *
-                                        maxScroll.toFloat() /
-                                        scrollbarHeightPx
-
-                            // 同步处理滚动，避免多个协程竞争
-                            scrollState.dispatchRawDelta(scrollDelta)
+                        if (maxScroll > 0 && scrollbarHeightPx > 0) {
+                            coroutineScope.launch {
+                                val next = (
+                                    scrollState.value +
+                                        dragAmount * maxScroll / scrollbarHeightPx
+                                    ).toInt().coerceIn(0, maxScroll)
+                                scrollState.scrollTo(next)
+                            }
                         }
                     },
-
-                    onDragStarted = {
-                        isDraggingScrollbar = true
-                    },
-
-                    onDragStopped = {
-                        isDraggingScrollbar = false
-                    }
+                    onDragStarted = { isDraggingScrollbar = true },
+                    onDragStopped = { isDraggingScrollbar = false }
                 )
         ) {
-
-            val trackColor = if (isDraggingScrollbar) {
-                trackActive
-            } else {
-                trackDefault
-            }
-
-            val thumbColor = if (isDraggingScrollbar) {
-                thumbActive
-            } else {
-                thumbDefault
-            }
+            val trackColor = if (isDraggingScrollbar) trackActive else trackDefault
+            val thumbColor = if (isDraggingScrollbar) thumbActive else thumbDefault
 
             drawRoundRect(
                 color = trackColor,
@@ -1199,42 +859,20 @@ fun ProxiesPage(
             )
 
             if (scrollState.maxValue > 0) {
-
-                val viewport = scrollState.viewportSize
-                    .toFloat()
-                    .coerceAtLeast(1f)
-
+                val viewport = scrollState.viewportSize.toFloat().coerceAtLeast(1f)
                 val content = viewport + scrollState.maxValue
-
-                val thumbHeight = (
-                        size.height * viewport / content
-                        )
+                val thumbHeight = (size.height * viewport / content)
                     .coerceAtLeast(32.dp.toPx())
                     .coerceAtMost(size.height)
-
-                val travel = (
-                        size.height - thumbHeight
-                        ).coerceAtLeast(0f)
-
-                val progress =
-                    scrollState.value.toFloat() /
-                            scrollState.maxValue.toFloat()
-
+                val travel = (size.height - thumbHeight).coerceAtLeast(0f)
+                val progress = scrollState.value.toFloat() / scrollState.maxValue.toFloat()
                 drawRoundRect(
                     color = thumbColor,
-                    topLeft = Offset(
-                        0f,
-                        travel * progress
-                    ),
-                    size = Size(
-                        size.width,
-                        thumbHeight
-                    ),
+                    topLeft = Offset(0f, travel * progress),
+                    size = Size(size.width, thumbHeight),
                     cornerRadius = CornerRadius(size.width / 2f)
                 )
-
             } else {
-
                 drawRoundRect(
                     color = thumbColor,
                     cornerRadius = CornerRadius(size.width / 2f)
@@ -1254,31 +892,11 @@ private fun GroupHeader(
     onToggleExpand: () -> Unit,
     onTestGroup: () -> Unit
 ) {
-
-    val headerBg = proxiesColor(
-        Color(0xFFD6E3FF),
-        ProxiesDarkPalette.HeaderSurfaceDark
-    )
-
-    val headerBorder = proxiesColor(
-        Color.Transparent,
-        ProxiesDarkPalette.BorderMuted
-    )
-
-    val groupNameColor = proxiesColor(
-        Color(0xFF1E56C6),
-        ProxiesDarkPalette.AccentLink
-    )
-
-    val selectedLabelColor = proxiesColor(
-        Color(0xFF1E293B),
-        ProxiesDarkPalette.TextPrimary
-    )
-
-    val iconTint = proxiesColor(
-        Color(0xFF1E293B),
-        ProxiesDarkPalette.AccentSky
-    )
+    val headerBg = proxiesColor(Color(0xFFD6E3FF), ProxiesDarkPalette.HeaderSurfaceDark)
+    val headerBorder = proxiesColor(Color.Transparent, ProxiesDarkPalette.BorderMuted)
+    val groupNameColor = proxiesColor(Color(0xFF1E56C6), ProxiesDarkPalette.AccentLink)
+    val selectedLabelColor = proxiesColor(Color(0xFF1E293B), ProxiesDarkPalette.TextPrimary)
+    val iconTint = proxiesColor(Color(0xFF1E293B), ProxiesDarkPalette.AccentSky)
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1288,23 +906,17 @@ private fun GroupHeader(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
     ) {
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(
-                    horizontal = 18.dp,
-                    vertical = 16.dp
-                ),
+                .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-
                 Text(
                     text = group.name,
                     color = groupNameColor,
@@ -1313,7 +925,6 @@ private fun GroupHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-
                 Text(
                     text = " > $currentSelected",
                     color = selectedLabelColor,
@@ -1329,35 +940,26 @@ private fun GroupHeader(
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-
-                // 组测速按钮
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(32.dp)
                         .clip(CircleShape)
-                        .clickable {
-                            onTestGroup()
-                        }
+                        .clickable { onTestGroup() }
                 ) {
-
                     LightningBoltIcon(
                         tint = iconTint,
                         modifier = Modifier.size(21.dp)
                     )
                 }
 
-                // 展开/收起按钮
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(32.dp)
                         .clip(CircleShape)
-                        .clickable {
-                            onToggleExpand()
-                        }
+                        .clickable { onToggleExpand() }
                 ) {
-
                     EyeIcon(
                         tint = iconTint,
                         isOff = isExpanded,
@@ -1374,14 +976,10 @@ private fun LightningBoltIcon(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
-
     Canvas(modifier = modifier) {
-
         val w = size.width
         val h = size.height
-
         val bolt = Path().apply {
-
             moveTo(w * 0.38f, h * 0.05f)
             lineTo(w * 0.82f, h * 0.05f)
             lineTo(w * 0.54f, h * 0.44f)
@@ -1389,14 +987,9 @@ private fun LightningBoltIcon(
             lineTo(w * 0.28f, h * 0.95f)
             lineTo(w * 0.46f, h * 0.56f)
             lineTo(w * 0.20f, h * 0.56f)
-
             close()
         }
-
-        drawPath(
-            path = bolt,
-            color = tint
-        )
+        drawPath(path = bolt, color = tint)
     }
 }
 
@@ -1405,40 +998,13 @@ private fun FilterLinesIcon(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
-
     Canvas(modifier = modifier) {
-
         val w = size.width
         val h = size.height
-
-        val stroke = Stroke(
-            width = h * 0.14f,
-            cap = StrokeCap.Round
-        )
-
-        drawLine(
-            tint,
-            Offset(w * 0.1f, h * 0.2f),
-            Offset(w * 0.9f, h * 0.2f),
-            stroke.width,
-            stroke.cap
-        )
-
-        drawLine(
-            tint,
-            Offset(w * 0.25f, h * 0.5f),
-            Offset(w * 0.75f, h * 0.5f),
-            stroke.width,
-            stroke.cap
-        )
-
-        drawLine(
-            tint,
-            Offset(w * 0.4f, h * 0.8f),
-            Offset(w * 0.6f, h * 0.8f),
-            stroke.width,
-            stroke.cap
-        )
+        val stroke = Stroke(width = h * 0.14f, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.1f, h * 0.2f), Offset(w * 0.9f, h * 0.2f), stroke.width, stroke.cap)
+        drawLine(tint, Offset(w * 0.25f, h * 0.5f), Offset(w * 0.75f, h * 0.5f), stroke.width, stroke.cap)
+        drawLine(tint, Offset(w * 0.4f, h * 0.8f), Offset(w * 0.6f, h * 0.8f), stroke.width, stroke.cap)
     }
 }
 
@@ -1448,69 +1014,34 @@ private fun EyeIcon(
     isOff: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-
     Canvas(modifier = modifier) {
-
         val w = size.width
         val h = size.height
-
         val strokeWidth = w * 0.12f
 
         val eyePath = Path().apply {
-
             moveTo(w * 0.08f, h * 0.50f)
-
-            cubicTo(
-                w * 0.28f,
-                h * 0.15f,
-                w * 0.72f,
-                h * 0.15f,
-                w * 0.92f,
-                h * 0.50f
-            )
-
-            cubicTo(
-                w * 0.72f,
-                h * 0.85f,
-                w * 0.28f,
-                h * 0.85f,
-                w * 0.08f,
-                h * 0.50f
-            )
-
+            cubicTo(w * 0.28f, h * 0.15f, w * 0.72f, h * 0.15f, w * 0.92f, h * 0.50f)
+            cubicTo(w * 0.72f, h * 0.85f, w * 0.28f, h * 0.85f, w * 0.08f, h * 0.50f)
             close()
         }
-
         drawPath(
             path = eyePath,
             color = tint,
-            style = Stroke(
-                width = strokeWidth,
-                cap = StrokeCap.Round
-            )
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
         )
 
         drawCircle(
             color = tint,
             radius = w * 0.18f,
-            center = Offset(
-                w * 0.50f,
-                h * 0.50f
-            )
+            center = Offset(w * 0.50f, h * 0.50f)
         )
 
         if (isOff) {
-
             drawLine(
                 color = tint,
-                start = Offset(
-                    w * 0.18f,
-                    h * 0.18f
-                ),
-                end = Offset(
-                    w * 0.82f,
-                    h * 0.82f
-                ),
+                start = Offset(w * 0.18f, h * 0.18f),
+                end = Offset(w * 0.82f, h * 0.82f),
                 strokeWidth = strokeWidth,
                 cap = StrokeCap.Round
             )
