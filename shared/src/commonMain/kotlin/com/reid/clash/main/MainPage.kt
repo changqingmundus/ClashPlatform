@@ -446,6 +446,7 @@ private fun MainPageContent(
                         speeds = speeds,
                         incomingDeltaStats = incomingDeltaStats,
                         activeProfileName = activeProfileName,
+                        activeMode = activeMode,
                         activeConnectionsList = activeConnectionsList,
                         externalRefsList = externalRefsList,
                         liveConnectionsCount = liveConnectionsCount,

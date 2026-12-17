@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Login
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DashboardCustomize
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -1376,6 +1377,7 @@ fun SettingsPage(
     var selectedCategory by rememberSaveable {
         mutableStateOf(SettingsCategory.PrivilegedMode)
     }
+    var showMobileDetail by rememberSaveable { mutableStateOf(false) }
 
     var currentEndpoint by remember(endpointConfig) {
         mutableStateOf(endpointConfig)
@@ -1468,26 +1470,47 @@ fun SettingsPage(
                     }
                 }
             } else {
-                // 窄屏：上下布局
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+                // 手機直向：先顯示分類清單，點擊後切換到詳情頁，避免詳情被擠在下面。
+                if (!showMobileDetail) {
                     SettingsSidebar(
                         selectedCategory = selectedCategory,
                         strings = strings,
                         privilegeSubtitle = privilegeSubtitle,
                         onSelectCategory = {
                             selectedCategory = it
+                            showMobileDetail = true
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp)
                     )
-
-                    Box(
-                        modifier = Modifier.weight(1f)
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { showMobileDetail = false }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "Back"
+                                )
+                            }
+                            Text(
+                                text = selectedCategory.localizedTitle(strings),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = settingsColor(
+                                    SettingsLightPrimaryBlue,
+                                    SettingsDarkPalette.TextPrimary
+                                )
+                            )
+                        }
+
                         SettingsDetailContent(
                             category = selectedCategory,
                             strings = strings,

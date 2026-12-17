@@ -523,9 +523,9 @@ private fun resolveEffectiveProfileName(
 ): String? {
     val cleanedExplicit = explicitName?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanedExplicit != null) {
-        return formatYamlDisplayName(cleanedExplicit)
+        return cleanedExplicit
     }
-    return if (isKernelRunning) "config" else null
+    return null
 }
 
 /**
@@ -769,6 +769,7 @@ fun OverviewPage(
     activeConnectionsList: List<ActiveConnectionInfo> = emptyList(),
     externalRefsList: List<ExternalReferenceInfo> = emptyList(),
     activeProfileName: String? = null,
+    activeMode: String = "规则",
     liveConnectionsCount: Long = 0L,
     languageMode: AppLanguageMode = AppLanguageMode.AUTO,
     endpointConfig: RuntimeEndpointConfig? = null,
@@ -787,7 +788,7 @@ fun OverviewPage(
         }
     }
 
-    var selectedMode by rememberSaveable { mutableStateOf("规则") }
+    var selectedMode by rememberSaveable { mutableStateOf(activeMode) }
     var systemProxy by rememberSaveable { mutableStateOf(false) }
     var systemProxyOverrideAddr by rememberSaveable { mutableStateOf<String?>(null) }
     var tunEnabled by rememberSaveable { mutableStateOf(false) }
@@ -801,6 +802,12 @@ fun OverviewPage(
     var httpSocksLoading by rememberSaveable { mutableStateOf(false) }
     var externalCtrlLoading by rememberSaveable { mutableStateOf(false) }
     var showExternalRefsDialog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(activeMode) {
+        if (activeMode.isNotBlank() && activeMode != selectedMode) {
+            selectedMode = activeMode
+        }
+    }
 
     LaunchedEffect(effectiveCardsInfo.systemProxyListen) {
         if (systemProxy && endpointConfig != null) {
@@ -1197,6 +1204,7 @@ fun OverviewPage(
                         activeProfileName = effectiveProfileName,
                         onManageExternalRefs = handleManageRefsClick,
                         onClearStats = handleClearStats,
+                        showStats = false,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -1223,6 +1231,22 @@ fun OverviewPage(
                         externalCtrlLoading = externalCtrlLoading,
                         onExternalCtrlChange = handleExternalCtrlChange,
                         onOpenWebUi = handleOpenWebUi,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    LeftOverviewColumn(
+                        strings = strings,
+                        logoPainter = logoPainter,
+                        isKernelRunning = isKernelRunning,
+                        speeds = computedSpeeds,
+                        liveConnectedCount = liveConnectedCount,
+                        totalStats = totalStats,
+                        activeProfileName = effectiveProfileName,
+                        onManageExternalRefs = handleManageRefsClick,
+                        onClearStats = handleClearStats,
+                        showHeader = false,
+                        showTraffic = false,
+                        showStats = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -1402,13 +1426,16 @@ private fun LeftOverviewColumn(
     activeProfileName: String?,
     onManageExternalRefs: () -> Unit,
     onClearStats: () -> Unit,
+    showHeader: Boolean = true,
+    showTraffic: Boolean = true,
+    showStats: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
+        if (showHeader) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 2.dp),
@@ -1430,8 +1457,7 @@ private fun LeftOverviewColumn(
             )
         }
 
-        // 狀態卡片：暗黑模式下統一為深藍底色，圖示在暗黑模式下為白色
-        Surface(
+        if (showHeader) Surface(
             shape = RoundedCornerShape(14.dp),
             color = overviewColor(Color(0xFFD8E5FA), DarkPaletteRef.BlueCardSurface),
             modifier = Modifier.fillMaxWidth()
@@ -1462,11 +1488,11 @@ private fun LeftOverviewColumn(
                         color = overviewColor(Color(0xFF26364A), Color.White)
                     )
                     Spacer(Modifier.height(2.dp))
-                    val displayYamlName = activeProfileName?.let(::formatYamlDisplayName)
+                    val displayProfileName = activeProfileName?.trim()?.takeIf { it.isNotEmpty() }
                     StableText(
                         text = if (isKernelRunning) {
-                            if (!displayYamlName.isNullOrBlank()) {
-                                strings.usingProfile(displayYamlName)
+                            if (!displayProfileName.isNullOrBlank()) {
+                                strings.usingProfile(displayProfileName)
                             } else {
                                 strings.listenersEnabled
                             }
@@ -1483,7 +1509,7 @@ private fun LeftOverviewColumn(
             }
         }
 
-        if (!isKernelRunning) {
+        if (showHeader && !isKernelRunning) {
             Surface(
                 shape = RoundedCornerShape(9.dp),
                 color = overviewColor(Color(0xFF566171), DarkPaletteRef.HintSurface),
@@ -1498,8 +1524,7 @@ private fun LeftOverviewColumn(
             }
         }
 
-        // 實時速率卡片：深色模式下帶深藍描邊與深炭底
-        Surface(
+        if (showTraffic) Surface(
             shape = RoundedCornerShape(14.dp),
             color = overviewColor(Color.White, DarkPaletteRef.CardSurfaceAlt),
             border = BorderStroke(1.dp, overviewColor(Color(0xFFE1E8F2), DarkPaletteRef.BorderBlue)),
@@ -1521,7 +1546,7 @@ private fun LeftOverviewColumn(
         }
 
         // 統計卡片與操作按鈕
-        Surface(
+        if (showStats) Surface(
             shape = RoundedCornerShape(14.dp),
             color = overviewColor(Color(0xFFEEF1FA), DarkPaletteRef.CardSurface),
             modifier = Modifier.fillMaxWidth()
