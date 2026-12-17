@@ -4,16 +4,21 @@ import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 
-actual fun pickYamlFileFromSystem(dialogTitle: String): String? {
+actual suspend fun pickYamlFileFromSystem(
+    dialogTitle: String
+): String? {
+
     val dialog = FileDialog(
         null as Frame?,
         dialogTitle,
         FileDialog.LOAD
     ).apply {
+
         filenameFilter = { _, name ->
             name.endsWith(".yaml", ignoreCase = true) ||
                 name.endsWith(".yml", ignoreCase = true)
         }
+
         isVisible = true
     }
 

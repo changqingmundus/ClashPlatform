@@ -5,4 +5,6 @@ package com.reid.clash.platform
  *
  * 返回所选文件的完整路径。
  */
-expect fun pickYamlFileFromSystem(dialogTitle: String): String?
+expect suspend fun pickYamlFileFromSystem(
+    dialogTitle: String
+): String?

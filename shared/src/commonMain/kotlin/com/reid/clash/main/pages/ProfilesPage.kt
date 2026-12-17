@@ -967,12 +967,14 @@ fun ProfilesPage(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
-                                val pickedPath = pickYamlFileFromSystem(
-                                    strings.fileDialogTitle
-                                )
+                                coroutineScope.launch {
+                                    val pickedPath = pickYamlFileFromSystem(
+                                        strings.fileDialogTitle
+                                    )
 
-                                if (pickedPath != null) {
-                                    replacementFilePath = pickedPath
+                                    if (pickedPath != null) {
+                                        replacementFilePath = pickedPath
+                                    }
                                 }
                             },
                         shape = RoundedCornerShape(14.dp),
@@ -1401,6 +1403,7 @@ private fun CreateProfileDialog(
     var profileUrl by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val coroutineScope = rememberCoroutineScope()
 
     val selectedFileName = selectedLocalFilePath
         ?.substringAfterLast('/')
@@ -1479,10 +1482,15 @@ private fun CreateProfileDialog(
                                 shape = RoundedCornerShape(16.dp)
                             )
                             .clickable {
-                                val pickedPath = pickYamlFileFromSystem(strings.fileDialogTitle)
-                                if (pickedPath != null) {
-                                    selectedLocalFilePath = pickedPath
-                                    errorMessage = null
+                                coroutineScope.launch {
+                                    val pickedPath = pickYamlFileFromSystem(
+                                        strings.fileDialogTitle
+                                    )
+
+                                    if (pickedPath != null) {
+                                        selectedLocalFilePath = pickedPath
+                                        errorMessage = null
+                                    }
                                 }
                             },
                         contentAlignment = Alignment.Center
