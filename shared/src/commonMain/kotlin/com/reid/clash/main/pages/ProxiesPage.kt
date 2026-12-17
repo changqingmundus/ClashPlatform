@@ -65,14 +65,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
+import com.reid.clash.platform.ProfileFileManager
+import com.reid.clash.platform.PlatformLanguage
 
 /**
  * 测速任务使用进程级协程作用域：
  * 页面切换/重组时不会取消正在执行的测速。
  */
 private object ProxyTestTaskScope {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val testingGroups = mutableStateListOf<String>()
     val testingNodes = mutableStateListOf<String>()
     val delays = mutableStateMapOf<String, Long?>()
@@ -90,7 +91,7 @@ data class ProxyGroupItem(
     val nodes: List<ProxyNodeItem>
 )
 
-private enum class ProxyResolvedLang {
+enum class ProxyResolvedLang {
     ZH_CN,
     ZH_TW,
     EN,
@@ -99,23 +100,21 @@ private enum class ProxyResolvedLang {
 }
 
 private fun detectProxyLang(mode: AppLanguageMode): ProxyResolvedLang {
-    val locale = mode.resolveLocale()
-    val lang = locale.language.lowercase()
-    val country = locale.country.uppercase()
-    val script = locale.script.uppercase()
-
-    return when {
-        lang == "zh" && (
-                country == "TW" ||
-                        country == "HK" ||
-                        country == "MO" ||
-                        script == "HANT"
-                ) -> ProxyResolvedLang.ZH_TW
-
-        lang == "zh" -> ProxyResolvedLang.ZH_CN
-        lang == "ja" -> ProxyResolvedLang.JA
-        lang == "ko" -> ProxyResolvedLang.KO
-        else -> ProxyResolvedLang.EN
+    return when (mode) {
+        AppLanguageMode.ZH_CN -> ProxyResolvedLang.ZH_CN
+        AppLanguageMode.ZH_TW -> ProxyResolvedLang.ZH_TW
+        AppLanguageMode.EN -> ProxyResolvedLang.EN
+        AppLanguageMode.JA -> ProxyResolvedLang.JA
+        AppLanguageMode.KO -> ProxyResolvedLang.KO
+        AppLanguageMode.AUTO -> {
+            when (PlatformLanguage.currentLanguage()) {
+                "zh-CN" -> ProxyResolvedLang.ZH_CN
+                "zh-TW" -> ProxyResolvedLang.ZH_TW
+                "ja" -> ProxyResolvedLang.JA
+                "ko" -> ProxyResolvedLang.KO
+                else -> ProxyResolvedLang.EN
+            }
+        }
     }
 }
 
@@ -212,21 +211,17 @@ private fun proxiesColor(light: Color, dark: Color): Color {
 }
 
 private fun loadSavedProxySelections(): Map<String, String> {
-    val file = File(resolveCoreCfgDir(), "proxy-selection.json")
+    val raw = ProfileFileManager.readProxySelections().trim()
 
-    if (!file.exists() || !file.isFile) return emptyMap()
+    if (!raw.startsWith("{") || !raw.endsWith("}")) {
+        return emptyMap()
+    }
+
+    val body = raw.substring(1, raw.length - 1).trim()
+
+    if (body.isEmpty()) return emptyMap()
 
     return runCatching {
-        val raw = file.readText().trim()
-
-        if (!raw.startsWith("{") || !raw.endsWith("}")) {
-            return emptyMap()
-        }
-
-        val body = raw.substring(1, raw.length - 1).trim()
-
-        if (body.isEmpty()) return emptyMap()
-
         val result = mutableMapOf<String, String>()
 
         Regex(""""((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"""")
@@ -240,7 +235,9 @@ private fun loadSavedProxySelections(): Map<String, String> {
                     .replace("\\\"", "\"")
                     .replace("\\\\", "\\")
 
-                if (k.isNotBlank()) result[k] = v
+                if (k.isNotBlank()) {
+                    result[k] = v
+                }
             }
 
         result
@@ -249,17 +246,15 @@ private fun loadSavedProxySelections(): Map<String, String> {
 
 private fun saveProxySelections(selections: Map<String, String>) {
     runCatching {
-        val file = File(resolveCoreCfgDir(), "proxy-selection.json")
-
-        file.parentFile?.mkdirs()
-
         val jsonEntries = selections.entries.joinToString(",\n") { (k, v) ->
             val ek = k.replace("\\", "\\\\").replace("\"", "\\\"")
             val ev = v.replace("\\", "\\\\").replace("\"", "\\\"")
             """  "$ek": "$ev""""
         }
 
-        file.writeText("{\n$jsonEntries\n}\n")
+        ProfileFileManager.writeProxySelections(
+            "{\n$jsonEntries\n}\n"
+        )
     }
 }
 
@@ -336,7 +331,7 @@ fun ProxiesPage(
     }
 
     LaunchedEffect(Unit) {
-        val saved = withContext(Dispatchers.IO) {
+        val saved = withContext(Dispatchers.Default) {
             loadSavedProxySelections()
         }
 
@@ -434,13 +429,10 @@ fun ProxiesPage(
 
         var hasLocalData = false
 
-        val localConfigFile = File(
-            resolveCoreCfgDir(),
-            "config.yaml"
-        )
+        val yamlText = ProfileFileManager.readActiveConfig()
 
-        if (localConfigFile.exists()) {
-            val localGroups = parseProxyGroupsFromYamlFile(localConfigFile)
+        if (!yamlText.isNullOrBlank()) {
+            val localGroups = parseProxyGroupsFromYaml(yamlText)
 
             if (localGroups.isNotEmpty()) {
                 applyLoadedGroups(localGroups)

@@ -67,7 +67,6 @@ import com.reid.clash.main.pages.ProxyAuthUser
 import com.reid.clash.main.pages.RealtimeTrafficSpeeds
 import com.reid.clash.main.pages.RuntimeEndpointConfig
 import com.reid.clash.main.pages.buildOverviewCardsRuntimeInfo
-import com.reid.clash.main.pages.parseProxyGroupsFromYamlFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -86,6 +85,8 @@ import java.util.Properties
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import javax.imageio.ImageIO
+import com.reid.clash.main.pages.parseProxyGroupsFromYaml
+import com.reid.clash.platform.ProfileFileManager
 
 /**
  * 桌面平台类型
@@ -106,6 +107,7 @@ private fun detectDesktopPlatform(): DesktopPlatform {
         osName.contains("windows") -> DesktopPlatform.WINDOWS
         osName.contains("mac") || osName.contains("darwin") ->
             DesktopPlatform.MACOS
+
         else -> DesktopPlatform.OTHER
     }
 }
@@ -187,10 +189,22 @@ private object AppSettingsStore {
                 systemProxyExcludes = excludes,
                 tunBoost = props.getProperty("tunBoost", defaults.tunBoost.toString()).toBoolean(),
                 proxyUsers = users,
-                profileDownloadWithProxy = props.getProperty("profileDownloadWithProxy", defaults.profileDownloadWithProxy.toString()).toBoolean(),
-                profileNotifyOnSuccess = props.getProperty("profileNotifyOnSuccess", defaults.profileNotifyOnSuccess.toString()).toBoolean(),
-                profileNotifyOnFailure = props.getProperty("profileNotifyOnFailure", defaults.profileNotifyOnFailure.toString()).toBoolean(),
-                profileMaxRetryCount = props.getProperty("profileMaxRetryCount", defaults.profileMaxRetryCount.toString()).toIntOrNull() ?: defaults.profileMaxRetryCount,
+                profileDownloadWithProxy = props.getProperty(
+                    "profileDownloadWithProxy",
+                    defaults.profileDownloadWithProxy.toString()
+                ).toBoolean(),
+                profileNotifyOnSuccess = props.getProperty(
+                    "profileNotifyOnSuccess",
+                    defaults.profileNotifyOnSuccess.toString()
+                ).toBoolean(),
+                profileNotifyOnFailure = props.getProperty(
+                    "profileNotifyOnFailure",
+                    defaults.profileNotifyOnFailure.toString()
+                ).toBoolean(),
+                profileMaxRetryCount = props.getProperty(
+                    "profileMaxRetryCount",
+                    defaults.profileMaxRetryCount.toString()
+                ).toIntOrNull() ?: defaults.profileMaxRetryCount,
                 outboundIpv6 = props.getProperty("outboundIpv6", defaults.outboundIpv6.toString()).toBoolean(),
                 primaryNameServers = primaryNs,
                 fallbackNameServers = fallbackNs,
@@ -198,7 +212,8 @@ private object AppSettingsStore {
                 fallbackGeoIp = props.getProperty("fallbackGeoIp", defaults.fallbackGeoIp.toString()).toBoolean(),
                 fallbackGeoIpCode = props.getProperty("fallbackGeoIpCode", defaults.fallbackGeoIpCode),
                 fakeIpRange = props.getProperty("fakeIpRange", defaults.fakeIpRange),
-                autoDetectInterface = props.getProperty("autoDetectInterface", defaults.autoDetectInterface.toString()).toBoolean(),
+                autoDetectInterface = props.getProperty("autoDetectInterface", defaults.autoDetectInterface.toString())
+                    .toBoolean(),
                 staticInterfaceName = props.getProperty("staticInterfaceName", defaults.staticInterfaceName)
             )
         } catch (_: Exception) {
@@ -253,6 +268,7 @@ private fun applyDesktopAutoStart(platform: DesktopPlatform, enabled: Boolean): 
                 val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
                 proc.waitFor() == 0 || !enabled
             }
+
             DesktopPlatform.MACOS -> {
                 val launchAgentsDir = File(System.getProperty("user.home"), "Library/LaunchAgents")
                 if (!launchAgentsDir.exists()) launchAgentsDir.mkdirs()
@@ -276,6 +292,7 @@ private fun applyDesktopAutoStart(platform: DesktopPlatform, enabled: Boolean): 
                 }
                 true
             }
+
             DesktopPlatform.OTHER -> false
         }
     } catch (_: Exception) {
@@ -904,7 +921,7 @@ fun main() = application {
                 DesktopPlatform.OTHER -> {
                     error(
                         "当前操作系统暂不支持：" +
-                            System.getProperty("os.name")
+                                System.getProperty("os.name")
                     )
                 }
             }
@@ -1454,8 +1471,9 @@ fun main() = application {
                                 if (apiGroups.isNotEmpty()) {
                                     Result.success(apiGroups)
                                 } else {
-                                    val yamlGroups =
-                                        parseProxyGroupsFromYamlFile()
+                                    val yamlGroups = parseProxyGroupsFromYaml(
+                                        ProfileFileManager.readActiveConfig().orEmpty()
+                                    )
 
                                     if (yamlGroups.isNotEmpty()) {
                                         Result.success(yamlGroups)

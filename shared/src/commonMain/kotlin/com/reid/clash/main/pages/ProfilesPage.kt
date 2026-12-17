@@ -75,15 +75,10 @@ import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.awt.FileDialog
-import java.awt.Frame
-import java.io.File
-import java.io.FilenameFilter
-import java.net.HttpURLConnection
-import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import com.reid.clash.platform.ProfileFileInfo
+import com.reid.clash.platform.ProfileFileManager
+import com.reid.clash.platform.pickYamlFileFromSystem
+import com.reid.clash.platform.PlatformLanguage
 
 private enum class ProfileSourceType {
     Local,
@@ -98,16 +93,32 @@ private enum class ProfileResolvedLang {
     KO
 }
 
-private fun detectProfileLang(mode: AppLanguageMode): ProfileResolvedLang {
-    val locale = mode.resolveLocale()
-    val lang = locale.language.lowercase()
-    val country = locale.country.uppercase()
-    val script = locale.script.uppercase()
+private fun detectProfileLang(
+    mode: AppLanguageMode
+): ProfileResolvedLang {
+
+    val languageTag = when (mode) {
+        AppLanguageMode.AUTO -> PlatformLanguage.getSystemLanguageTag()
+        AppLanguageMode.ZH_CN -> "zh-CN"
+        AppLanguageMode.ZH_TW -> "zh-TW"
+        AppLanguageMode.EN -> "en"
+        AppLanguageMode.JA -> "ja"
+        AppLanguageMode.KO -> "ko"
+    }
+
+    val normalized = languageTag
+        .replace('_', '-')
+        .lowercase()
+
     return when {
-        lang == "zh" && (country == "TW" || country == "HK" || country == "MO" || script == "HANT") -> ProfileResolvedLang.ZH_TW
-        lang == "zh" -> ProfileResolvedLang.ZH_CN
-        lang == "ja" -> ProfileResolvedLang.JA
-        lang == "ko" -> ProfileResolvedLang.KO
+        normalized.startsWith("zh-tw") ||
+                normalized.startsWith("zh-hk") ||
+                normalized.startsWith("zh-mo") ||
+                normalized.contains("hant") -> ProfileResolvedLang.ZH_TW
+
+        normalized.startsWith("zh") -> ProfileResolvedLang.ZH_CN
+        normalized.startsWith("ja") -> ProfileResolvedLang.JA
+        normalized.startsWith("ko") -> ProfileResolvedLang.KO
         else -> ProfileResolvedLang.EN
     }
 }
@@ -395,28 +406,10 @@ private fun profilesColor(light: Color, dark: Color): Color {
     return if (isDark) dark else light
 }
 
-fun resolveCoreCfgDir(): File {
-    val candidates = listOf(
-        File("corecfg"),
-        File("../corecfg"),
-        File("../../corecfg")
-    )
-    val dir = candidates.firstOrNull { it.exists() && it.isDirectory } ?: File("corecfg")
-    if (!dir.exists()) dir.mkdirs()
-    return dir
-}
+fun parseProxyGroupsFromYaml(yamlText: String): List<ProxyGroupItem> {
+    if (yamlText.isBlank()) return emptyList()
 
-private fun activateProfileFile(sourceFile: File) {
-    val coreDir = resolveCoreCfgDir()
-    val activeConfig = File(coreDir, "config.yaml")
-    if (sourceFile.exists() && sourceFile.canonicalPath != activeConfig.canonicalPath) {
-        sourceFile.copyTo(activeConfig, overwrite = true)
-    }
-}
-
-fun parseProxyGroupsFromYamlFile(yamlFile: File = File(resolveCoreCfgDir(), "config.yaml")): List<ProxyGroupItem> {
-    if (!yamlFile.exists() || !yamlFile.isFile) return emptyList()
-    val lines = yamlFile.readLines()
+    val lines = yamlText.lines()
 
     var section = ""
     val allProxyNames = mutableListOf<String>()
@@ -532,27 +525,32 @@ fun parseProxyGroupsFromYamlFile(yamlFile: File = File(resolveCoreCfgDir(), "con
     return result
 }
 
-private fun pickYamlFileFromSystem(dialogTitle: String): File? {
-    val dialog = FileDialog(null as Frame?, dialogTitle, FileDialog.LOAD).apply {
-        filenameFilter = FilenameFilter { _, name ->
-            name.endsWith(".yaml", ignoreCase = true) || name.endsWith(".yml", ignoreCase = true)
-        }
-        isVisible = true
+private fun formatProfileTime(timestamp: Long): String {
+    if (timestamp <= 0L) return "--"
+
+    val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
+    val diff = (now - timestamp).coerceAtLeast(0L)
+
+    val minutes = diff / 60_000L
+    val hours = diff / 3_600_000L
+    val days = diff / 86_400_000L
+
+    return when {
+        minutes < 1 -> "刚刚"
+        minutes < 60 -> "${minutes}分钟前"
+        hours < 24 -> "${hours}小时前"
+        days < 30 -> "${days}天前"
+        else -> "${days / 30}个月前"
     }
-    val dir = dialog.directory ?: return null
-    val file = dialog.file ?: return null
-    return File(dir, file)
 }
 
 @Composable
 fun ProfilesPage(
     languageMode: AppLanguageMode = AppLanguageMode.AUTO,
-    onActiveProfileChanged: ((profileName: String?, configFile: File?) -> Unit)? = null
+    onActiveProfileChanged: ((profileName: String?, configFilePath: String?) -> Unit)? = null
 ) {
     val resolvedLang = remember(languageMode) { detectProfileLang(languageMode) }
     val strings = remember(resolvedLang) { profilesStringsFor(resolvedLang) }
-    val locale = remember(languageMode) { languageMode.resolveLocale() }
-
     val profiles = remember { mutableStateListOf<ProfileCardData>() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -560,39 +558,41 @@ fun ProfilesPage(
     var showCreateDialog by remember { mutableStateOf(false) }
     var showMenuFor by remember { mutableStateOf<Int?>(null) }
     var editingProfileId by remember { mutableStateOf<Int?>(null) }
-    var editingYamlFile by remember { mutableStateOf<File?>(null) }
+    var editingYamlFilePath by remember { mutableStateOf<String?>(null) }
 
     // 启动时自动扫描 corecfg/profiles 下已导入的配置
     LaunchedEffect(Unit) {
-        val profilesDir = File(resolveCoreCfgDir(), "profiles")
-        if (profilesDir.exists() && profilesDir.isDirectory) {
-            val existing = profilesDir.listFiles { f ->
-                f.isFile && (f.extension.equals("yaml", true) || f.extension.equals("yml", true))
-            }.orEmpty().sortedBy { it.lastModified() }
+        val existing = ProfileFileManager.listProfiles()
 
-            existing.forEachIndexed { idx, file ->
-                val id = idx + 1
-                val timeStr = SimpleDateFormat("MM-dd HH:mm", locale)
-                    .format(Date(file.lastModified()))
-                profiles.add(
-                    ProfileCardData(
-                        id = id,
-                        name = file.nameWithoutExtension,
-                        filePath = file.absolutePath,
-                        updatedText = strings.updatedAt(timeStr),
-                        isRemote = false
-                    )
+        existing.forEachIndexed { idx, file ->
+            val id = idx + 1
+
+            profiles.add(
+                ProfileCardData(
+                    id = id,
+                    name = file.name,
+                    filePath = file.filePath,
+                    updatedText = strings.updatedAt(
+                        formatProfileTime(file.lastModified)
+                    ),
+                    isRemote = false
                 )
-            }
-            val first = profiles.firstOrNull()
-            if (first != null) {
-                selectedProfileId = first.id
-                val f = File(first.filePath)
-                activateProfileFile(f)
-                onActiveProfileChanged?.invoke(first.name, f)
-            } else {
-                onActiveProfileChanged?.invoke(null, null)
-            }
+            )
+        }
+
+        val first = profiles.firstOrNull()
+
+        if (first != null) {
+            selectedProfileId = first.id
+
+            ProfileFileManager.activateProfile(first.filePath)
+
+            onActiveProfileChanged?.invoke(
+                first.name,
+                first.filePath
+            )
+        } else {
+            onActiveProfileChanged?.invoke(null, null)
         }
     }
 
@@ -639,9 +639,8 @@ fun ProfilesPage(
                         moreContentDescription = strings.moreAction,
                         onClick = {
                             selectedProfileId = profile.id
-                            val f = File(profile.filePath)
-                            activateProfileFile(f)
-                            onActiveProfileChanged?.invoke(profile.name, f)
+                            ProfileFileManager.activateProfile(profile.filePath)
+                            onActiveProfileChanged?.invoke(profile.name, profile.filePath)
                         },
                         onMenuClick = {
                             showMenuFor = profile.id
@@ -663,81 +662,77 @@ fun ProfilesPage(
         CreateProfileDialog(
             strings = strings,
             onDismiss = { showCreateDialog = false },
-            onImportLocal = { selectedFile ->
-                val profilesDir = File(resolveCoreCfgDir(), "profiles").apply { mkdirs() }
-                val targetFile = File(profilesDir, selectedFile.name)
-                selectedFile.copyTo(targetFile, overwrite = true)
+
+            // 导入本地配置
+            onImportLocal = { selectedPath ->
+                val importedFile = ProfileFileManager.importLocal(selectedPath)
 
                 val newId = (profiles.maxOfOrNull { it.id } ?: 0) + 1
-                val displayName = selectedFile.nameWithoutExtension
+                val displayName = importedFile.name
+
                 profiles.add(
                     ProfileCardData(
                         id = newId,
                         name = displayName,
-                        filePath = targetFile.absolutePath,
+                        filePath = importedFile.filePath,
                         updatedText = strings.justImportedLocal,
                         isRemote = false
                     )
                 )
+
                 selectedProfileId = newId
-                activateProfileFile(targetFile)
-                onActiveProfileChanged?.invoke(displayName, targetFile)
+
+                ProfileFileManager.activateProfile(importedFile.filePath)
+
+                onActiveProfileChanged?.invoke(
+                    displayName,
+                    importedFile.filePath
+                )
+
                 showCreateDialog = false
             },
+
+            // 导入远程配置
             onImportRemote = { name, url, onResult ->
                 coroutineScope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        try {
-                            val conn = (URL(url.trim()).openConnection() as HttpURLConnection).apply {
-                                connectTimeout = 10_000
-                                readTimeout = 15_000
-                                setRequestProperty("User-Agent", "ClashPlatform/1.0")
-                            }
-                            if (conn.responseCode !in 200..299) {
-                                return@withContext Result.failure<File>(
-                                    IllegalStateException(strings.httpError(conn.responseCode))
-                                )
-                            }
-                            val content = conn.inputStream.bufferedReader().use { it.readText() }
-                            conn.disconnect()
-
-                            if (content.isBlank()) {
-                                return@withContext Result.failure<File>(
-                                    IllegalStateException(strings.emptyContentError)
-                                )
-                            }
-
-                            val safeName = name.trim().ifBlank { "remote_${System.currentTimeMillis()}" }
-                                .replace(Regex("""[\\/:*?"<>|]"""), "_")
-                            val profilesDir = File(resolveCoreCfgDir(), "profiles").apply { mkdirs() }
-                            val targetFile = File(profilesDir, "$safeName.yaml")
-                            targetFile.writeText(content)
-                            Result.success(targetFile)
-                        } catch (e: Exception) {
-                            Result.failure(e)
+                    try {
+                        val savedFile = withContext(Dispatchers.Default) {
+                            ProfileFileManager.downloadRemote(name, url)
                         }
-                    }
 
-                    result.onSuccess { savedFile ->
                         val newId = (profiles.maxOfOrNull { it.id } ?: 0) + 1
-                        val displayName = name.trim().ifBlank { savedFile.nameWithoutExtension }
+                        val displayName = name.trim().ifBlank {
+                            savedFile.name
+                        }
+
                         profiles.add(
                             ProfileCardData(
                                 id = newId,
                                 name = displayName,
-                                filePath = savedFile.absolutePath,
+                                filePath = savedFile.filePath,
                                 updatedText = strings.justUpdatedRemote,
                                 isRemote = true,
                                 sourceUrl = url.trim()
                             )
                         )
+
                         selectedProfileId = newId
-                        activateProfileFile(savedFile)
-                        onActiveProfileChanged?.invoke(displayName, savedFile)
+
+                        ProfileFileManager.activateProfile(savedFile.filePath)
+
+                        onActiveProfileChanged?.invoke(
+                            displayName,
+                            savedFile.filePath
+                        )
+
                         onResult(true, null)
                         showCreateDialog = false
-                    }.onFailure { err ->
-                        onResult(false, err.message ?: strings.importFailedError)
+
+                    } catch (e: Exception) {
+                        onResult(
+                            false,
+                            e.message ?: strings.importFailedError
+                        )
                     }
                 }
             }
@@ -810,20 +805,27 @@ fun ProfilesPage(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt))
                                 .clickable {
-                                    File(menuProfile.filePath).delete()
+                                    ProfileFileManager.deleteProfile(menuProfile.filePath)
+
                                     profiles.removeAll { it.id == menuProfile.id }
+
                                     if (selectedProfileId == menuProfile.id) {
                                         val next = profiles.firstOrNull()
                                         selectedProfileId = next?.id
+
                                         if (next != null) {
-                                            val nf = File(next.filePath)
-                                            activateProfileFile(nf)
-                                            onActiveProfileChanged?.invoke(next.name, nf)
+                                            ProfileFileManager.activateProfile(next.filePath)
+
+                                            onActiveProfileChanged?.invoke(
+                                                next.name,
+                                                next.filePath
+                                            )
                                         } else {
-                                            File(resolveCoreCfgDir(), "config.yaml").delete()
+                                            ProfileFileManager.deleteActiveConfig()
                                             onActiveProfileChanged?.invoke(null, null)
                                         }
                                     }
+
                                     showMenuFor = null
                                 }
                                 .padding(horizontal = 24.dp, vertical = 12.dp),
@@ -851,12 +853,18 @@ fun ProfilesPage(
 
     // 编辑配置弹窗（名称 + 编辑配置文件 + 上传配置文件）
     val editingProfile = profiles.firstOrNull { it.id == editingProfileId }
+
     if (editingProfile != null) {
         var nameInput by remember(editingProfile.id) {
-            mutableStateOf(File(editingProfile.filePath).name)
+            mutableStateOf(
+                editingProfile.filePath
+                    .substringAfterLast('/')
+                    .substringAfterLast('\\')
+            )
         }
-        var replacementFile by remember(editingProfile.id) {
-            mutableStateOf<File?>(null)
+
+        var replacementFilePath by remember(editingProfile.id) {
+            mutableStateOf<String?>(null)
         }
 
         val editAccent = profilesColor(Color(0xFF28528A), ProfilesDarkPalette.AccentLink)
@@ -893,7 +901,10 @@ fun ProfilesPage(
                         singleLine = true,
                         shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp),
                         colors = TextFieldDefaults.colors(
-                            focusedContainerColor = profilesColor(Color(0xFFDFE4EE), ProfilesDarkPalette.InputSurface),
+                            focusedContainerColor = profilesColor(
+                                Color(0xFFDFE4EE),
+                                ProfilesDarkPalette.InputSurface
+                            ),
                             unfocusedContainerColor = profilesColor(
                                 Color(0xFFDFE4EE),
                                 ProfilesDarkPalette.InputSurface
@@ -908,13 +919,14 @@ fun ProfilesPage(
                         )
                     )
 
+                    // 编辑 YAML 文件
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
+                                editingYamlFilePath = editingProfile.filePath
                                 editingProfileId = null
-                                editingYamlFile = File(editingProfile.filePath)
                             },
                         shape = RoundedCornerShape(14.dp),
                         color = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
@@ -931,6 +943,7 @@ fun ProfilesPage(
                                 tint = profilesColor(Color(0xFF3E4859), ProfilesDarkPalette.AccentSky),
                                 modifier = Modifier.size(22.dp)
                             )
+
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = strings.editConfigFileTitle,
@@ -938,6 +951,7 @@ fun ProfilesPage(
                                     color = editTextPrimary,
                                     fontWeight = FontWeight.Medium
                                 )
+
                                 Text(
                                     text = strings.editConfigFileDesc,
                                     style = MaterialTheme.typography.bodySmall,
@@ -947,14 +961,18 @@ fun ProfilesPage(
                         }
                     }
 
+                    // 上传替换配置文件
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
-                                val picked = pickYamlFileFromSystem(strings.fileDialogTitle)
-                                if (picked != null) {
-                                    replacementFile = picked
+                                val pickedPath = pickYamlFileFromSystem(
+                                    strings.fileDialogTitle
+                                )
+
+                                if (pickedPath != null) {
+                                    replacementFilePath = pickedPath
                                 }
                             },
                         shape = RoundedCornerShape(14.dp),
@@ -972,6 +990,7 @@ fun ProfilesPage(
                                 tint = profilesColor(Color(0xFF3E4859), ProfilesDarkPalette.AccentSky),
                                 modifier = Modifier.size(22.dp)
                             )
+
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = strings.uploadConfigFileTitle,
@@ -979,11 +998,21 @@ fun ProfilesPage(
                                     color = editTextPrimary,
                                     fontWeight = FontWeight.Medium
                                 )
+
                                 Text(
-                                    text = replacementFile?.let { strings.selectedFilePrefix(it.name) }
-                                        ?: strings.uploadConfigFileDesc,
+                                    text = replacementFilePath?.let {
+                                        val fileName = it
+                                            .substringAfterLast('/')
+                                            .substringAfterLast('\\')
+
+                                        strings.selectedFilePrefix(fileName)
+                                    } ?: strings.uploadConfigFileDesc,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (replacementFile != null) editAccent else editTextSecondary,
+                                    color = if (replacementFilePath != null) {
+                                        editAccent
+                                    } else {
+                                        editTextSecondary
+                                    },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -998,7 +1027,9 @@ fun ProfilesPage(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(onClick = { editingProfileId = null }) {
+                        TextButton(
+                            onClick = { editingProfileId = null }
+                        ) {
                             Text(
                                 text = strings.cancel,
                                 color = editAccent
@@ -1007,41 +1038,46 @@ fun ProfilesPage(
 
                         OutlinedButton(
                             onClick = {
-                                val idx = profiles.indexOfFirst { it.id == editingProfile.id }
+                                val idx = profiles.indexOfFirst {
+                                    it.id == editingProfile.id
+                                }
+
                                 if (idx >= 0) {
-                                    val oldFile = File(editingProfile.filePath)
                                     val cleanBaseName = nameInput.trim()
                                         .removeSuffix(".yaml")
                                         .removeSuffix(".yml")
                                         .ifBlank { editingProfile.name }
-                                        .replace(Regex("""[\\/:*?"<>|]"""), "_")
+                                        .replace(
+                                            Regex("""[\\/:*?"<>|]"""),
+                                            "_"
+                                        )
 
-                                    val profilesDir = File(resolveCoreCfgDir(), "profiles").apply { mkdirs() }
-                                    val targetFile = File(profilesDir, "$cleanBaseName.yaml")
-
-                                    val rep = replacementFile
-                                    if (rep != null && rep.exists()) {
-                                        rep.copyTo(targetFile, overwrite = true)
-                                        if (oldFile.exists() && oldFile.canonicalPath != targetFile.canonicalPath) {
-                                            oldFile.delete()
-                                        }
-                                    } else if (oldFile.exists() && oldFile.canonicalPath != targetFile.canonicalPath) {
-                                        oldFile.copyTo(targetFile, overwrite = true)
-                                        oldFile.delete()
-                                    }
+                                    val updatedFile = ProfileFileManager.updateProfile(
+                                        oldPath = editingProfile.filePath,
+                                        newName = cleanBaseName,
+                                        replacementPath = replacementFilePath
+                                    )
 
                                     val updated = editingProfile.copy(
-                                        name = cleanBaseName,
-                                        filePath = targetFile.absolutePath,
+                                        name = updatedFile.name,
+                                        filePath = updatedFile.filePath,
                                         updatedText = strings.justEdited
                                     )
+
                                     profiles[idx] = updated
 
                                     if (selectedProfileId == updated.id) {
-                                        activateProfileFile(targetFile)
-                                        onActiveProfileChanged?.invoke(updated.name, targetFile)
+                                        ProfileFileManager.activateProfile(
+                                            updated.filePath
+                                        )
+
+                                        onActiveProfileChanged?.invoke(
+                                            updated.name,
+                                            updated.filePath
+                                        )
                                     }
                                 }
+
                                 editingProfileId = null
                             },
                             shape = CircleShape,
@@ -1059,17 +1095,29 @@ fun ProfilesPage(
         }
     }
 
-    // YAML 文本编辑器弹窗
-    val yamlFileToEdit = editingYamlFile
-    if (yamlFileToEdit != null) {
-        var yamlText by remember(yamlFileToEdit.absolutePath) {
-            mutableStateOf(if (yamlFileToEdit.exists()) yamlFileToEdit.readText() else "")
+// YAML 文本编辑器弹窗
+    val yamlFilePathToEdit = editingYamlFilePath
+
+    if (yamlFilePathToEdit != null) {
+        var yamlText by remember(yamlFilePathToEdit) {
+            mutableStateOf(
+                ProfileFileManager.readText(yamlFilePathToEdit)
+            )
         }
+
         val yamlAccent = profilesColor(Color(0xFF28528A), ProfilesDarkPalette.AccentLink)
         val yamlTextColor = profilesColor(Color(0xFF1F2937), ProfilesDarkPalette.TextPrimary)
         val yamlBorderColor = profilesColor(Color(0xFFCBD5E1), ProfilesDarkPalette.BorderMuted)
 
-        Dialog(onDismissRequest = { editingYamlFile = null }) {
+        val yamlFileName = yamlFilePathToEdit
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+
+        Dialog(
+            onDismissRequest = {
+                editingYamlFilePath = null
+            }
+        ) {
             Surface(
                 modifier = Modifier
                     .widthIn(min = 520.dp, max = 680.dp)
@@ -1084,7 +1132,7 @@ fun ProfilesPage(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = strings.editYamlTitle(yamlFileToEdit.name),
+                        text = strings.editYamlTitle(yamlFileName),
                         style = MaterialTheme.typography.titleMedium,
                         color = yamlAccent,
                         fontWeight = FontWeight.SemiBold
@@ -1122,20 +1170,42 @@ fun ProfilesPage(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(onClick = { editingYamlFile = null }) {
+                        TextButton(
+                            onClick = {
+                                editingYamlFilePath = null
+                            }
+                        ) {
                             Text(strings.cancel, color = yamlAccent)
                         }
+
                         Spacer(Modifier.width(8.dp))
+
                         Button(
                             onClick = {
-                                yamlFileToEdit.parentFile?.mkdirs()
-                                yamlFileToEdit.writeText(yamlText)
-                                val matched = profiles.firstOrNull { it.filePath == yamlFileToEdit.absolutePath }
-                                if (matched != null && selectedProfileId == matched.id) {
-                                    activateProfileFile(yamlFileToEdit)
-                                    onActiveProfileChanged?.invoke(matched.name, yamlFileToEdit)
+                                ProfileFileManager.writeText(
+                                    yamlFilePathToEdit,
+                                    yamlText
+                                )
+
+                                val matched = profiles.firstOrNull {
+                                    it.filePath == yamlFilePathToEdit
                                 }
-                                editingYamlFile = null
+
+                                if (
+                                    matched != null &&
+                                    selectedProfileId == matched.id
+                                ) {
+                                    ProfileFileManager.activateProfile(
+                                        yamlFilePathToEdit
+                                    )
+
+                                    onActiveProfileChanged?.invoke(
+                                        matched.name,
+                                        yamlFilePathToEdit
+                                    )
+                                }
+
+                                editingYamlFilePath = null
                             },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
@@ -1322,18 +1392,22 @@ private fun NewProfileCard(
 private fun CreateProfileDialog(
     strings: ProfilesStrings,
     onDismiss: () -> Unit,
-    onImportLocal: (File) -> Unit,
+    onImportLocal: (String) -> Unit,
     onImportRemote: (name: String, url: String, onResult: (Boolean, String?) -> Unit) -> Unit
 ) {
     var selectedType by remember { mutableStateOf(ProfileSourceType.Local) }
-    var selectedLocalFile by remember { mutableStateOf<File?>(null) }
+    var selectedLocalFilePath by remember { mutableStateOf<String?>(null) }
     var profileName by remember { mutableStateOf("") }
     var profileUrl by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    val selectedFileName = selectedLocalFilePath
+        ?.substringAfterLast('/')
+        ?.substringAfterLast('\\')
+
     val canSubmit = !isLoading && when (selectedType) {
-        ProfileSourceType.Local -> selectedLocalFile != null
+        ProfileSourceType.Local -> !selectedLocalFilePath.isNullOrBlank()
         ProfileSourceType.Remote -> profileUrl.isNotBlank()
     }
 
@@ -1405,15 +1479,15 @@ private fun CreateProfileDialog(
                                 shape = RoundedCornerShape(16.dp)
                             )
                             .clickable {
-                                val picked = pickYamlFileFromSystem(strings.fileDialogTitle)
-                                if (picked != null) {
-                                    selectedLocalFile = picked
+                                val pickedPath = pickYamlFileFromSystem(strings.fileDialogTitle)
+                                if (pickedPath != null) {
+                                    selectedLocalFilePath = pickedPath
                                     errorMessage = null
                                 }
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        if (selectedLocalFile == null) {
+                        if (selectedLocalFilePath == null) {
                             Icon(
                                 imageVector = Icons.Outlined.Add,
                                 contentDescription = strings.pickFileDesc,
@@ -1433,7 +1507,7 @@ private fun CreateProfileDialog(
                                     modifier = Modifier.size(30.dp)
                                 )
                                 Text(
-                                    text = selectedLocalFile!!.name,
+                                    text = selectedFileName.orEmpty(),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = dialogTextPrimary,
                                     maxLines = 1,
@@ -1546,7 +1620,9 @@ private fun CreateProfileDialog(
                     OutlinedButton(
                         onClick = {
                             if (selectedType == ProfileSourceType.Local) {
-                                selectedLocalFile?.let { onImportLocal(it) }
+                                selectedLocalFilePath?.let { path ->
+                                    onImportLocal(path)
+                                }
                             } else {
                                 isLoading = true
                                 errorMessage = null

@@ -49,7 +49,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -59,18 +58,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isUnspecified
 import androidx.compose.ui.unit.sp
-import java.awt.Desktop
-import java.awt.RenderingHints
-import java.awt.image.BufferedImage
-import java.io.ByteArrayInputStream
-import java.io.File
-import java.net.URI
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.util.Locale
-import java.util.Properties
-import javax.imageio.ImageIO
+import com.reid.clash.platform.loadPreferredPngOrIco
+import com.reid.clash.platform.PlatformLanguage
+import com.reid.clash.platform.platformCurrentTimeMillis
+import com.reid.clash.platform.PersistentStatsStore
 import kotlin.math.roundToInt
+import org.jetbrains.compose.resources.painterResource
+import com.reid.clash.shared.generated.resources.Res
+import com.reid.clash.shared.generated.resources.clash_multiplatform
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.jetbrains.compose.resources.getDrawableResourceBytes
+import org.jetbrains.compose.resources.rememberResourceEnvironment
 
 /**
  * 暗黑模式配色常量（對齊參考圖）：
@@ -108,7 +114,8 @@ private fun overviewColor(light: Color, dark: Color): Color {
 }
 
 /**
- * 語言設定模式：AUTO 預設跟隨系統顯示語言；後續可在設定頁切換指定語言
+ * 語言設定模式：
+ * AUTO 預設跟隨系統顯示語言。
  */
 enum class AppLanguageMode(val code: String) {
     AUTO("auto"),
@@ -116,18 +123,7 @@ enum class AppLanguageMode(val code: String) {
     ZH_TW("zh-TW"),
     EN("en"),
     JA("ja"),
-    KO("ko");
-
-    fun resolveLocale(): Locale {
-        return when (this) {
-            AUTO -> Locale.getDefault()
-            ZH_CN -> Locale.forLanguageTag("zh-CN")
-            ZH_TW -> Locale.forLanguageTag("zh-TW")
-            EN -> Locale.ENGLISH
-            JA -> Locale.JAPANESE
-            KO -> Locale.KOREAN
-        }
-    }
+    KO("ko")
 }
 
 private enum class ResolvedUiLang {
@@ -138,13 +134,29 @@ private enum class ResolvedUiLang {
     KO
 }
 
+/**
+ * 根據語言設定解析 UI 語言。
+ */
 private fun detectUiLang(mode: AppLanguageMode): ResolvedUiLang {
-    val locale = mode.resolveLocale()
-    val lang = locale.language.lowercase()
-    val country = locale.country.uppercase()
-    val script = locale.script.uppercase()
+    val languageTag = when (mode) {
+        AppLanguageMode.AUTO -> PlatformLanguage.getSystemLanguageTag()
+        AppLanguageMode.ZH_CN -> "zh-CN"
+        AppLanguageMode.ZH_TW -> "zh-TW"
+        AppLanguageMode.EN -> "en"
+        AppLanguageMode.JA -> "ja"
+        AppLanguageMode.KO -> "ko"
+    }
+
+    val parts = languageTag.replace('_', '-').split('-')
+    val lang = parts.firstOrNull()?.lowercase().orEmpty()
+    val region = parts.getOrNull(1)?.uppercase().orEmpty()
+
     return when {
-        lang == "zh" && (country == "TW" || country == "HK" || country == "MO" || script == "HANT") -> ResolvedUiLang.ZH_TW
+        lang == "zh" &&
+                (region == "TW" || region == "HK" || region == "MO" ||
+                        parts.any { it.equals("Hant", ignoreCase = true) }) ->
+            ResolvedUiLang.ZH_TW
+
         lang == "zh" -> ResolvedUiLang.ZH_CN
         lang == "ja" -> ResolvedUiLang.JA
         lang == "ko" -> ResolvedUiLang.KO
@@ -489,8 +501,16 @@ private fun StableText(
 }
 
 private fun formatYamlDisplayName(raw: String): String {
-    val baseName = File(raw).name.trim()
-    return if (baseName.endsWith(".yaml", ignoreCase = true) || baseName.endsWith(".yml", ignoreCase = true)) {
+    val baseName = raw
+        .trim()
+        .substringAfterLast('/')
+        .substringAfterLast('\\')
+        .trim()
+
+    return if (
+        baseName.endsWith(".yaml", ignoreCase = true) ||
+        baseName.endsWith(".yml", ignoreCase = true)
+    ) {
         baseName
     } else {
         "$baseName.yaml"
@@ -638,70 +658,26 @@ data class RealtimeTrafficSpeeds(
     val proxyDownloadSpeed: String = "0 Bytes/s"
 )
 
-private object PersistentStatsStore {
-    private val statsFile: File by lazy {
-        val localAppData = System.getenv("LOCALAPPDATA")
-        val baseDir = if (!localAppData.isNullOrBlank()) {
-            File(localAppData, "ClashPlatform")
-        } else {
-            File(System.getProperty("user.home"), ".clash-platform")
-        }
-        if (!baseDir.exists()) {
-            baseDir.mkdirs()
-        }
-        File(baseDir, "persistent_traffic_stats.properties")
-    }
-
-    fun load(): PersistentTrafficStats {
-        if (!statsFile.exists() || !statsFile.isFile) {
-            return PersistentTrafficStats()
-        }
-        return try {
-            val props = Properties()
-            statsFile.inputStream().use { props.load(it) }
-            PersistentTrafficStats(
-                connectedCount = 0L,
-                forwardedCount = props.getProperty("forwardedCount", "0").toLongOrNull() ?: 0L,
-                directUploadBytes = props.getProperty("directUploadBytes", "0").toLongOrNull() ?: 0L,
-                directDownloadBytes = props.getProperty("directDownloadBytes", "0").toLongOrNull() ?: 0L,
-                proxyUploadBytes = props.getProperty("proxyUploadBytes", "0").toLongOrNull() ?: 0L,
-                proxyDownloadBytes = props.getProperty("proxyDownloadBytes", "0").toLongOrNull() ?: 0L
-            )
-        } catch (_: Exception) {
-            PersistentTrafficStats()
-        }
-    }
-
-    fun save(stats: PersistentTrafficStats) {
-        try {
-            val props = Properties().apply {
-                setProperty("forwardedCount", stats.forwardedCount.toString())
-                setProperty("directUploadBytes", stats.directUploadBytes.toString())
-                setProperty("directDownloadBytes", stats.directDownloadBytes.toString())
-                setProperty("proxyUploadBytes", stats.proxyUploadBytes.toString())
-                setProperty("proxyDownloadBytes", stats.proxyDownloadBytes.toString())
-            }
-            statsFile.outputStream().use { props.store(it, "Persistent ClashPlatform Traffic Stats") }
-        } catch (_: Exception) {
-        }
-    }
-
-    fun clear(): PersistentTrafficStats {
-        val empty = PersistentTrafficStats()
-        save(empty)
-        return empty
-    }
+private fun formatDecimal(value: Double): String {
+    val rounded = (value * 100.0).toLong().coerceAtLeast(0L)
+    val integerPart = rounded / 100
+    val decimalPart = (rounded % 100).toString().padStart(2, '0')
+    return "$integerPart.$decimalPart"
 }
 
 private fun formatByteSize(bytes: Long): String {
     val safe = bytes.coerceAtLeast(0L)
+
     if (safe < 1024L) return "$safe Bytes"
+
     val kib = safe / 1024.0
-    if (kib < 1024.0) return String.format("%.2f KiB", kib)
+    if (kib < 1024.0) return "${formatDecimal(kib)} KiB"
+
     val mib = kib / 1024.0
-    if (mib < 1024.0) return String.format("%.2f MiB", mib)
+    if (mib < 1024.0) return "${formatDecimal(mib)} MiB"
+
     val gib = mib / 1024.0
-    return String.format("%.2f GiB", gib)
+    return "${formatDecimal(gib)} GiB"
 }
 
 private fun formatSpeedSize(bytesPerSec: Long): String {
@@ -713,13 +689,67 @@ private fun isDirectChain(chainSummary: String): Boolean {
     return upper.contains("DIRECT") || chainSummary.contains("直连") || chainSummary.contains("直連")
 }
 
-private fun openExternalWebUi(url: String) {
-    try {
-        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-            Desktop.getDesktop().browse(URI(url))
+private fun scaleImageHighQuality(
+    source: ImageBitmap,
+    targetSize: Int
+): ImageBitmap {
+    if (targetSize <= 0) return source
+
+    val scale = minOf(
+        targetSize.toFloat() / source.width,
+        targetSize.toFloat() / source.height
+    )
+
+    if (scale >= 1f) return source
+
+    val finalWidth = (source.width * scale).toInt().coerceAtLeast(1)
+    val finalHeight = (source.height * scale).toInt().coerceAtLeast(1)
+
+    var current = source
+
+    while (
+        current.width / 2 >= finalWidth &&
+        current.height / 2 >= finalHeight
+    ) {
+        val nextWidth = (current.width / 2).coerceAtLeast(finalWidth)
+        val nextHeight = (current.height / 2).coerceAtLeast(finalHeight)
+
+        val next = ImageBitmap(nextWidth, nextHeight)
+        val paint = Paint().apply {
+            filterQuality = FilterQuality.High
         }
-    } catch (_: Exception) {
+
+        Canvas(next).drawImageRect(
+            image = current,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(current.width, current.height),
+            dstOffset = IntOffset.Zero,
+            dstSize = IntSize(nextWidth, nextHeight),
+            paint = paint
+        )
+
+        current = next
     }
+
+    if (current.width != finalWidth || current.height != finalHeight) {
+        val result = ImageBitmap(finalWidth, finalHeight)
+        val paint = Paint().apply {
+            filterQuality = FilterQuality.High
+        }
+
+        Canvas(result).drawImageRect(
+            image = current,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(current.width, current.height),
+            dstOffset = IntOffset.Zero,
+            dstSize = IntSize(finalWidth, finalHeight),
+            paint = paint
+        )
+
+        current = result
+    }
+
+    return current
 }
 
 @Composable
@@ -781,7 +811,7 @@ fun OverviewPage(
     var totalStats by remember { mutableStateOf(PersistentStatsStore.load()) }
 
     val connBytesSnapshot = remember { mutableStateMapOf<String, Pair<Long, Long>>() }
-    var lastSampleTimeMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var lastSampleTimeMs by remember { mutableStateOf(platformCurrentTimeMillis()) }
     var computedSpeeds by remember { mutableStateOf(speeds) }
 
     val isKernelRunning = systemProxy || tunEnabled || dnsEnabled || httpSocksEnabled || externalCtrlEnabled
@@ -822,7 +852,7 @@ fun OverviewPage(
     }
 
     LaunchedEffect(activeConnectionsList) {
-        val now = System.currentTimeMillis()
+        val now = platformCurrentTimeMillis()
         val elapsedSec = ((now - lastSampleTimeMs).coerceAtLeast(250L)) / 1000.0
         lastSampleTimeMs = now
 
@@ -911,13 +941,28 @@ fun OverviewPage(
     }
 
     val density = LocalDensity.current
-    val logoTargetPx = with(density) { (34.dp.toPx() * 2f).roundToInt().coerceAtLeast(68) }
 
-    val resolvedLogoBitmap = remember(logoTargetPx) {
-        loadPreferredPngOrIco(
-            baseNames = listOf("clash-multiplatform", "clash_multiplatform", "clash", "app", "icon", "logo"),
-            targetPx = logoTargetPx
+    val logoTargetPx = with(density) {
+        (34.dp.toPx() * 2f).roundToInt().coerceAtLeast(68)
+    }
+
+    // 直接读取 Compose Resources 中的 PNG
+    val sourceLogoBitmap =
+        org.jetbrains.compose.resources.imageResource(
+            Res.drawable.clash_multiplatform
         )
+
+    // 高质量缩放
+    val logoBitmap = remember(sourceLogoBitmap, logoTargetPx) {
+        scaleImageHighQuality(
+            source = sourceLogoBitmap,
+            targetSize = logoTargetPx
+        )
+    }
+
+// 生成 Painter
+    val logoPainter = remember(logoBitmap) {
+        BitmapPainter(logoBitmap)
     }
 
     val modePairs = remember(strings) {
@@ -1104,7 +1149,7 @@ fun OverviewPage(
                     ) {
                         LeftOverviewColumn(
                             strings = strings,
-                            logoBitmap = resolvedLogoBitmap,
+                            logoPainter = logoPainter,
                             isKernelRunning = isKernelRunning,
                             speeds = computedSpeeds,
                             liveConnectedCount = liveConnectedCount,
@@ -1144,7 +1189,7 @@ fun OverviewPage(
                 } else {
                     LeftOverviewColumn(
                         strings = strings,
-                        logoBitmap = resolvedLogoBitmap,
+                        logoPainter = logoPainter,
                         isKernelRunning = isKernelRunning,
                         speeds = computedSpeeds,
                         liveConnectedCount = liveConnectedCount,
@@ -1349,7 +1394,7 @@ fun OverviewPage(
 @Composable
 private fun LeftOverviewColumn(
     strings: OverviewStrings,
-    logoBitmap: ImageBitmap?,
+    logoPainter: Painter,
     isKernelRunning: Boolean,
     speeds: RealtimeTrafficSpeeds,
     liveConnectedCount: Long,
@@ -1370,20 +1415,12 @@ private fun LeftOverviewColumn(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (logoBitmap != null) {
-                Image(
-                    bitmap = logoBitmap,
-                    contentDescription = "Clash Logo",
-                    contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.High,
-                    modifier = Modifier.size(34.dp)
-                )
-            } else {
-                FallbackBrandMark(
-                    tint = overviewColor(Color(0xFF28558D), DarkPaletteRef.TextPrimary),
-                    modifier = Modifier.size(34.dp)
-                )
-            }
+            Image(
+                painter = logoPainter,
+                contentDescription = "Clash Logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(34.dp)
+            )
 
             StableText(
                 text = strings.appTitle,
@@ -1715,150 +1752,6 @@ private fun RightOverviewColumn(
             onActionClick = { onOpenWebUi(resolvedWebUiTarget) }
         )
     }
-}
-
-private fun scaleImageStepwise(src: BufferedImage, targetSize: Int): BufferedImage {
-    var current = BufferedImage(src.width, src.height, BufferedImage.TYPE_INT_ARGB).apply {
-        val g0 = createGraphics()
-        g0.drawImage(src, 0, 0, null)
-        g0.dispose()
-    }
-    var w = current.width
-    var h = current.height
-
-    while (w / 2 >= targetSize && h / 2 >= targetSize) {
-        w /= 2
-        h /= 2
-        val step = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
-        val g = step.createGraphics()
-        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
-        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        g.setRenderingHint(RenderingHints.KEY_ALPHA_INTERPOLATION, RenderingHints.VALUE_ALPHA_INTERPOLATION_QUALITY)
-        g.drawImage(current, 0, 0, w, h, null)
-        g.dispose()
-        current = step
-    }
-
-    if (w == targetSize && h == targetSize) {
-        return current
-    }
-
-    val dst = BufferedImage(targetSize, targetSize, BufferedImage.TYPE_INT_ARGB)
-    val g2 = dst.createGraphics()
-    g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
-    g2.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
-    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-    g2.setRenderingHint(RenderingHints.KEY_ALPHA_INTERPOLATION, RenderingHints.VALUE_ALPHA_INTERPOLATION_QUALITY)
-    g2.drawImage(current, 0, 0, targetSize, targetSize, null)
-    g2.dispose()
-    return dst
-}
-
-private fun loadPreferredPngOrIco(
-    baseNames: List<String>,
-    targetPx: Int
-): ImageBitmap? {
-    val searchRoots = listOf(
-        File("shared/src/commonMain/composeResources/drawable"),
-        File("../shared/src/commonMain/composeResources/drawable"),
-        File("../../shared/src/commonMain/composeResources/drawable"),
-        File("composeApp/src/commonMain/composeResources/drawable"),
-        File("desktopApp/src/main/resources"),
-        File("."),
-        File(".."),
-        File("../..")
-    )
-
-    val expandedNames = baseNames.flatMap { name ->
-        listOf(
-            name.replace('-', '_'),
-            name.replace('_', '-'),
-            name
-        )
-    }.distinct()
-
-    for (root in searchRoots) {
-        if (!root.exists() || !root.isDirectory) continue
-
-        for (name in expandedNames) {
-            val pngFile = File(root, "$name.png")
-            if (!pngFile.exists() || !pngFile.isFile) continue
-
-            val image = try {
-                ImageIO.read(pngFile)
-            } catch (_: Exception) {
-                null
-            } ?: continue
-
-            return scaleImageStepwise(image, targetPx).toComposeImageBitmap()
-        }
-    }
-
-    for (root in searchRoots) {
-        if (!root.exists() || !root.isDirectory) continue
-
-        for (name in expandedNames) {
-            val icoFile = File(root, "$name.ico")
-            if (!icoFile.exists() || !icoFile.isFile) continue
-
-            val image = try {
-                decodeIcoEntry(icoFile.readBytes())
-            } catch (_: Exception) {
-                null
-            } ?: continue
-
-            return scaleImageStepwise(image, targetPx).toComposeImageBitmap()
-        }
-    }
-
-    return null
-}
-
-private fun decodeIcoEntry(bytes: ByteArray): BufferedImage? {
-    if (bytes.size < 22) return null
-
-    val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-    val reserved = buf.short.toInt()
-    val type = buf.short.toInt()
-    val count = buf.short.toInt() and 0xFFFF
-
-    if (reserved != 0 || type != 1 || count <= 0) return null
-
-    var bestImage: BufferedImage? = null
-    var bestScore = -1L
-
-    for (i in 0 until count) {
-        val entryOffset = 6 + i * 16
-        if (entryOffset + 16 > bytes.size) break
-
-        val rawW = bytes[entryOffset].toInt() and 0xFF
-        val rawH = bytes[entryOffset + 1].toInt() and 0xFF
-        val bpp = buf.getShort(entryOffset + 6).toInt() and 0xFFFF
-        val w = if (rawW == 0) 256 else rawW
-        val h = if (rawH == 0) 256 else rawH
-        val size = buf.getInt(entryOffset + 8)
-        val offset = buf.getInt(entryOffset + 12)
-
-        if (size <= 0 || offset < 0 || offset + size > bytes.size) continue
-
-        val entryBytes = bytes.copyOfRange(offset, offset + size)
-
-        val decoded = try {
-            ImageIO.read(ByteArrayInputStream(entryBytes))
-        } catch (_: Exception) {
-            null
-        } ?: continue
-
-        val score = w.toLong() * h.toLong() * 1000L + bpp
-
-        if (score > bestScore) {
-            bestScore = score
-            bestImage = decoded
-        }
-    }
-
-    return bestImage
 }
 
 @Composable

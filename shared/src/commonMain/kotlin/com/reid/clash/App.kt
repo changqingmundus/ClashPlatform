@@ -27,7 +27,7 @@ fun App(
     incomingDeltaStats: PersistentTrafficStats? = null,
     activeProfileName: String? = null,
     activeMode: String = "规则",
-    onActiveProfileChanged: ((profileName: String?, configFile: java.io.File?) -> Unit)? = null,
+    onActiveProfileChanged: ((profileName: String?, configFilePath: String?) -> Unit)? = null,
     activeConnectionsList: List<ActiveConnectionInfo> = emptyList(),
     externalRefsList: List<ExternalReferenceInfo> = emptyList(),
     liveConnectionsCount: Long = 0L,

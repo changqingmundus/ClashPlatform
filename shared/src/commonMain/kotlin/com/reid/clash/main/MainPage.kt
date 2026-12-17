@@ -59,20 +59,26 @@ import com.reid.clash.main.pages.ProxiesPage
 import com.reid.clash.main.pages.RealtimeTrafficSpeeds
 import com.reid.clash.main.pages.RuntimeEndpointConfig
 import com.reid.clash.main.pages.SettingsPage
-import java.util.Locale
+import com.reid.clash.platform.PlatformLanguage
 
 private fun resolveEffectiveLanguageMode(
-    fullSettings: FullAppSettings,
-    systemLocale: Locale = Locale.getDefault()
+    fullSettings: FullAppSettings
 ): AppLanguageMode {
     val mode = fullSettings.languageMode
+
+    // 用户手动选择语言时，直接使用设置
     if (mode != AppLanguageMode.AUTO) {
         return mode
     }
 
-    val lang = systemLocale.language.lowercase(Locale.ROOT)
-    val region = systemLocale.country.uppercase(Locale.ROOT)
-    val script = systemLocale.script.uppercase(Locale.ROOT)
+    // 自动获取系统语言，例如 zh-CN、zh-TW、en-US、ja-JP
+    val languageTag = PlatformLanguage.getSystemLanguageTag().trim()
+
+    val parts = languageTag.split('-', '_')
+
+    val lang = parts.firstOrNull()?.lowercase().orEmpty()
+    val region = parts.firstOrNull { it.length == 2 }?.uppercase().orEmpty()
+    val script = parts.firstOrNull { it.length == 4 }?.uppercase().orEmpty()
 
     return when (lang) {
         "zh" -> {
@@ -82,9 +88,11 @@ private fun resolveEffectiveLanguageMode(
                 AppLanguageMode.ZH_CN
             }
         }
+
         "en" -> AppLanguageMode.EN
         "ja" -> AppLanguageMode.JA
         "ko" -> AppLanguageMode.KO
+
         else -> AppLanguageMode.ZH_CN
     }
 }
@@ -191,7 +199,7 @@ fun MainPage(
     incomingDeltaStats: PersistentTrafficStats? = null,
     activeProfileName: String? = null,
     activeMode: String = "规则",
-    onActiveProfileChanged: ((profileName: String?, configFile: java.io.File?) -> Unit)? = null,
+    onActiveProfileChanged: ((profileName: String?, configFilePath: String?) -> Unit)? = null,
     activeConnectionsList: List<ActiveConnectionInfo> = emptyList(),
     externalRefsList: List<ExternalReferenceInfo> = emptyList(),
     liveConnectionsCount: Long = 0L,
@@ -385,7 +393,7 @@ private fun MainPageContent(
     incomingDeltaStats: PersistentTrafficStats?,
     activeProfileName: String?,
     activeMode: String,
-    onActiveProfileChanged: ((profileName: String?, configFile: java.io.File?) -> Unit)? = null,
+    onActiveProfileChanged: ((profileName: String?, configFilePath: String?) -> Unit)? = null,
     activeConnectionsList: List<ActiveConnectionInfo>,
     externalRefsList: List<ExternalReferenceInfo>,
     liveConnectionsCount: Long,

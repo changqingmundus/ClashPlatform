@@ -66,6 +66,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.widthIn
+import com.reid.clash.platform.PlatformLanguage
+import com.reid.clash.main.pages.ProxyResolvedLang
 
 private val SettingsLightBg = Color(0xFFF8FAFC)
 private val SettingsLightPrimaryBlue = Color(0xFF28558D)
@@ -106,16 +108,22 @@ private enum class SettingsResolvedLang {
 }
 
 private fun detectSettingsLang(mode: AppLanguageMode): SettingsResolvedLang {
-    val locale = mode.resolveLocale()
-    val lang = locale.language.lowercase()
-    val country = locale.country.uppercase()
-    val script = locale.script.uppercase()
-    return when {
-        lang == "zh" && (country == "TW" || country == "HK" || country == "MO" || script == "HANT") -> SettingsResolvedLang.ZH_TW
-        lang == "zh" -> SettingsResolvedLang.ZH_CN
-        lang == "ja" -> SettingsResolvedLang.JA
-        lang == "ko" -> SettingsResolvedLang.KO
-        else -> SettingsResolvedLang.EN
+    return when (mode) {
+        AppLanguageMode.ZH_CN -> SettingsResolvedLang.ZH_CN
+        AppLanguageMode.ZH_TW -> SettingsResolvedLang.ZH_TW
+        AppLanguageMode.EN -> SettingsResolvedLang.EN
+        AppLanguageMode.JA -> SettingsResolvedLang.JA
+        AppLanguageMode.KO -> SettingsResolvedLang.KO
+
+        AppLanguageMode.AUTO -> {
+            when (PlatformLanguage.getSystemLanguageTag()) {
+                "zh-CN" -> SettingsResolvedLang.ZH_CN
+                "zh-TW" -> SettingsResolvedLang.ZH_TW
+                "ja" -> SettingsResolvedLang.JA
+                "ko" -> SettingsResolvedLang.KO
+                else -> SettingsResolvedLang.EN
+            }
+        }
     }
 }
 
@@ -1121,8 +1129,6 @@ private fun parseHostAndPort(raw: String, defaultHost: String, defaultPort: Int)
     val port = trimmed.substring(idx + 1).trim().toIntOrNull() ?: defaultPort
     return host to port
 }
-
-internal expect fun openPlatformBrowser(url: String)
 
 private enum class SettingsCategory(
     val icon: ImageVector
@@ -2585,17 +2591,17 @@ private fun HelpSettingsView(
             SettingActionItem(
                 title = strings.repoTitle,
                 subtitle = strings.repoSub(githubRepoUrl),
-                onClick = { openPlatformBrowser(githubRepoUrl) }
+                onClick = { openExternalWebUi(githubRepoUrl) }
             )
             SettingActionItem(
                 title = strings.issuesTitle,
                 subtitle = strings.issuesSub,
-                onClick = { openPlatformBrowser("${githubRepoUrl.trimEnd('/')}/issues") }
+                onClick = { openExternalWebUi("${githubRepoUrl.trimEnd('/')}/issues") }
             )
             SettingActionItem(
                 title = strings.docsTitle,
                 subtitle = strings.docsSub,
-                onClick = { openPlatformBrowser("https://wiki.metacubex.one") }
+                onClick = { openExternalWebUi("https://wiki.metacubex.one") }
             )
         }
     }
@@ -2765,7 +2771,7 @@ private fun HelpSettingsView(
                 if (!checkingUpdate && updateHasNew) {
                     TextButton(
                         onClick = {
-                            openPlatformBrowser("${githubRepoUrl.trimEnd('/')}/releases/latest")
+                            openExternalWebUi("${githubRepoUrl.trimEnd('/')}/releases/latest")
                             showUpdateDialog = false
                         }
                     ) {
