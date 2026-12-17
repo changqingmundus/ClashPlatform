@@ -60,10 +60,6 @@ class WindowsMihomoController(
     var currentMode: String = "规则"
         private set
 
-    /**
-     * 设置页可修改的监听与端口配置：
-     * - 未在设置页覆盖时，默认读取 config.yaml 中的配置；若配置文件也没写，则回退到 7890 / 9090
-     */
     @Volatile
     var endpointConfig: RuntimeEndpointConfig = RuntimeEndpointConfig()
         private set
@@ -76,9 +72,13 @@ class WindowsMihomoController(
     var activeControllerAddress: String = defaultControllerAddress
         private set
 
-    private data class ConnBytes(val upload: Long, val download: Long)
+    private data class ConnBytes(
+        val upload: Long,
+        val download: Long
+    )
 
     private val prevConnMap = HashMap<String, ConnBytes>()
+
     private var prevGlobalUploadTotal: Long = -1L
     private var prevGlobalDownloadTotal: Long = -1L
     private var lastSampleTimeMs: Long = 0L
@@ -103,11 +103,20 @@ class WindowsMihomoController(
             } ?: candidates.first()
         }
 
-        private val mixedPortRegex = Regex("""(?m)^\s*mixed-port\s*:\s*(\d+)""")
-        private val portRegex = Regex("""(?m)^\s*(?:mixed-port|port|socks-port)\s*:\s*(\d+)""")
-        private val extCtrlRegex = Regex("""(?m)^\s*external-controller\s*:\s*['"]?([^\s'"#]+)['"]?""")
-        private val secretRegex = Regex("""(?m)^\s*secret\s*:\s*['"]?([^\r\n'"#]+)['"]?""")
-        private val dnsListenRegex = Regex("""(?m)^\s*listen\s*:\s*['"]?([^\s'"#]+)['"]?""")
+        private val mixedPortRegex =
+            Regex("""(?m)^\s*mixed-port\s*:\s*(\d+)""")
+
+        private val portRegex =
+            Regex("""(?m)^\s*(?:mixed-port|port|socks-port)\s*:\s*(\d+)""")
+
+        private val extCtrlRegex =
+            Regex("""(?m)^\s*external-controller\s*:\s*['"]?([^\s'"#]+)['"]?""")
+
+        private val secretRegex =
+            Regex("""(?m)^\s*secret\s*:\s*['"]?([^\r\n'"#]+)['"]?""")
+
+        private val dnsListenRegex =
+            Regex("""(?m)^\s*listen\s*:\s*['"]?([^\s'"#]+)['"]?""")
 
         private fun mapUiModeToApiMode(uiMode: String): String {
             return when (uiMode.trim()) {
@@ -123,58 +132,91 @@ class WindowsMihomoController(
         return process?.isAlive == true
     }
 
-    /**
-     * 解析当前生效的代理端口、外部控制端口（优先设置页自定义，其次配置文件，最后默认 7890 / 9090）
-     */
     fun syncEffectiveAddressesFromConfig(): OverviewCardsRuntimeInfo {
         val rawText = if (configFile.isFile) {
-            runCatching { configFile.readText(StandardCharsets.UTF_8) }.getOrDefault("")
+            runCatching {
+                configFile.readText(StandardCharsets.UTF_8)
+            }.getOrDefault("")
         } else {
             ""
         }
 
-        val cfgProxyPort = mixedPortRegex.find(rawText)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            ?: portRegex.find(rawText)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val cfgExtCtrl = extCtrlRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
-        val cfgSecret = secretRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        val cfgDnsListen = dnsListenRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
+        val cfgProxyPort = mixedPortRegex.find(rawText)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?: portRegex.find(rawText)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toIntOrNull()
 
-        // 1. HTTP 与 Socks5 端口：设置页有填写 -> 用设置页；否则用 config.yaml；否则用 7890
+        val cfgExtCtrl = extCtrlRegex.find(rawText)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+
+        val cfgSecret = secretRegex.find(rawText)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+            .orEmpty()
+
+        val cfgDnsListen = dnsListenRegex.find(rawText)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+
         val effectiveHttpPort = endpointConfig.httpSocksPort
             ?: cfgProxyPort
             ?: defaultProxyServer.substringAfter(":", "7890").toIntOrNull()
             ?: 7890
-        val httpHost = endpointConfig.httpSocksHost.ifBlank { "127.0.0.1" }
+
+        val httpHost = endpointConfig.httpSocksHost.ifBlank {
+            "127.0.0.1"
+        }
+
         val httpSocksListen = "$httpHost:$effectiveHttpPort"
 
-        // 2. 系统代理端口：设置页有指定则用设置页，否则直接对齐 HTTP 与 Socks5 端口
-        val sysProxyListen = endpointConfig.systemProxyAddress?.takeIf { it.isNotBlank() } ?: httpSocksListen
+        val sysProxyListen = endpointConfig.systemProxyAddress
+            ?.takeIf { it.isNotBlank() }
+            ?: httpSocksListen
 
-        // 3. 外部控制端口：设置页有填写 -> 用设置页；否则严格用 config.yaml 的 external-controller；否则 127.0.0.1:9090
         val normalizedCfgCtrl = when {
             cfgExtCtrl.isNullOrBlank() -> null
             cfgExtCtrl.startsWith(":") -> "127.0.0.1$cfgExtCtrl"
-            cfgExtCtrl.startsWith("0.0.0.0:") -> "127.0.0.1:${cfgExtCtrl.substringAfter(":")}"
+            cfgExtCtrl.startsWith("0.0.0.0:") ->
+                "127.0.0.1:${cfgExtCtrl.substringAfter(":")}"
             else -> cfgExtCtrl
         }
+
         val effectiveCtrlListen = when {
             endpointConfig.externalCtrlPort != null -> {
-                val ctrlHost = endpointConfig.externalCtrlHost.ifBlank { "127.0.0.1" }
+                val ctrlHost = endpointConfig.externalCtrlHost.ifBlank {
+                    "127.0.0.1"
+                }
                 "$ctrlHost:${endpointConfig.externalCtrlPort}"
             }
-            !endpointConfig.externalCtrlAddress.isNullOrBlank() -> endpointConfig.externalCtrlAddress!!
-            !normalizedCfgCtrl.isNullOrBlank() -> normalizedCfgCtrl
+
+            !endpointConfig.externalCtrlAddress.isNullOrBlank() ->
+                endpointConfig.externalCtrlAddress!!
+
+            !normalizedCfgCtrl.isNullOrBlank() ->
+                normalizedCfgCtrl
+
             else -> defaultControllerAddress
         }
 
-        // 4. DNS 监听地址
         val normalizedCfgDns = when {
             cfgDnsListen.isNullOrBlank() -> "127.0.0.1:1053"
             cfgDnsListen.startsWith(":") -> "127.0.0.1$cfgDnsListen"
-            cfgDnsListen.startsWith("0.0.0.0:") -> "127.0.0.1:${cfgDnsListen.substringAfter(":")}"
+            cfgDnsListen.startsWith("0.0.0.0:") ->
+                "127.0.0.1:${cfgDnsListen.substringAfter(":")}"
             else -> cfgDnsListen
         }
-        val effectiveDnsListen = endpointConfig.dnsListenAddress?.takeIf { it.isNotBlank() } ?: normalizedCfgDns
+
+        val effectiveDnsListen = endpointConfig.dnsListenAddress
+            ?.takeIf { it.isNotBlank() }
+            ?: normalizedCfgDns
 
         val effectiveSecret = endpointConfig.externalCtrlSecret ?: cfgSecret
 
@@ -183,7 +225,9 @@ class WindowsMihomoController(
 
         return OverviewCardsRuntimeInfo(
             systemProxyListen = sysProxyListen,
-            tunAddress = endpointConfig.tunAddress.ifBlank { "198.18.0.1/16" },
+            tunAddress = endpointConfig.tunAddress.ifBlank {
+                "198.18.0.1/16"
+            },
             tunAutoRoute = endpointConfig.tunAutoRoute,
             tunDnsHijack = endpointConfig.tunDnsHijack,
             tunStrictRoute = endpointConfig.tunStrictRoute,
@@ -198,23 +242,27 @@ class WindowsMihomoController(
         )
     }
 
-    /**
-     * 提供给【设置页】调用的接口：更新端口/地址配置，若内核正在运行则自动重载生效
-     */
-    suspend fun updateEndpointConfig(newConfig: RuntimeEndpointConfig): Result<OverviewCardsRuntimeInfo> =
+    suspend fun updateEndpointConfig(
+        newConfig: RuntimeEndpointConfig
+    ): Result<OverviewCardsRuntimeInfo> =
         withContext(Dispatchers.IO) {
             endpointConfig = newConfig
+
             val runtimeInfo = syncEffectiveAddressesFromConfig()
+
             if (isRunning()) {
-                // 重新生成运行时配置并平滑重启内核使新端口生效
                 stopCore()
+
                 val startRes = startCore()
+
                 if (startRes.isFailure) {
                     return@withContext Result.failure(
-                        startRes.exceptionOrNull() ?: IllegalStateException("应用新端口配置重启内核失败")
+                        startRes.exceptionOrNull()
+                            ?: IllegalStateException("应用新端口配置重启内核失败")
                     )
                 }
             }
+
             Result.success(runtimeInfo)
         }
 
@@ -223,7 +271,11 @@ class WindowsMihomoController(
     }
 
     private fun getControllerBaseUrl(): String {
-        val addr = activeControllerAddress.trim().removePrefix("http://").removePrefix("https://")
+        val addr = activeControllerAddress
+            .trim()
+            .removePrefix("http://")
+            .removePrefix("https://")
+
         return "http://$addr"
     }
 
@@ -231,25 +283,38 @@ class WindowsMihomoController(
         if (!endpointConfig.externalCtrlSecret.isNullOrBlank()) {
             return endpointConfig.externalCtrlSecret!!
         }
+
         if (configFile.isFile) {
-            val rawText = runCatching { configFile.readText(StandardCharsets.UTF_8) }.getOrDefault("")
-            return secretRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val rawText = runCatching {
+                configFile.readText(StandardCharsets.UTF_8)
+            }.getOrDefault("")
+
+            return secretRegex.find(rawText)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.trim()
+                .orEmpty()
         }
+
         return ""
     }
 
-    /**
-     * 仅按设置页 / 配置文件的确定值生成运行时配置，绝不随机生成或篡改端口为 proxyPort + 1
-     */
     private fun prepareRuntimeConfig(): File {
         val info = syncEffectiveAddressesFromConfig()
+
         val rawText = if (configFile.isFile) {
-            runCatching { configFile.readText(StandardCharsets.UTF_8) }.getOrDefault("")
+            runCatching {
+                configFile.readText(StandardCharsets.UTF_8)
+            }.getOrDefault("")
         } else {
             ""
         }
 
-        val targetMixedPort = info.httpSocksListen.substringAfter(":", "7890").toIntOrNull() ?: 7890
+        val targetMixedPort = info.httpSocksListen
+            .substringAfter(":", "7890")
+            .toIntOrNull()
+            ?: 7890
+
         val targetExtCtrl = info.externalCtrlListen
         val apiMode = mapUiModeToApiMode(currentMode)
 
@@ -261,26 +326,34 @@ class WindowsMihomoController(
         val customSecret = endpointConfig.externalCtrlSecret
 
         val updatedLines = rawText.lines().map { line ->
-            val leadingSpace = line.takeWhile { it == ' ' || it == '\t' }
+            val leadingSpace = line.takeWhile {
+                it == ' ' || it == '\t'
+            }
+
             val trimmed = line.trim()
+
             if (leadingSpace.isEmpty() && !trimmed.startsWith("#")) {
                 when {
                     trimmed.startsWith("mixed-port:") -> {
                         replacedMixedPort = true
                         "mixed-port: $targetMixedPort"
                     }
+
                     trimmed.startsWith("external-controller:") -> {
                         replacedExtCtrl = true
                         "external-controller: $targetExtCtrl"
                     }
+
                     trimmed.startsWith("mode:") -> {
                         replacedMode = true
                         "mode: $apiMode"
                     }
+
                     customSecret != null && trimmed.startsWith("secret:") -> {
                         replacedSecret = true
                         "secret: \"$customSecret\""
                     }
+
                     else -> line
                 }
             } else {
@@ -289,19 +362,36 @@ class WindowsMihomoController(
         }
 
         val prefixLines = buildList {
-            if (!replacedMixedPort) add("mixed-port: $targetMixedPort")
-            if (!replacedExtCtrl) add("external-controller: $targetExtCtrl")
-            if (!replacedMode) add("mode: $apiMode")
-            if (customSecret != null && !replacedSecret) add("secret: \"$customSecret\"")
+            if (!replacedMixedPort) {
+                add("mixed-port: $targetMixedPort")
+            }
+
+            if (!replacedExtCtrl) {
+                add("external-controller: $targetExtCtrl")
+            }
+
+            if (!replacedMode) {
+                add("mode: $apiMode")
+            }
+
+            if (customSecret != null && !replacedSecret) {
+                add("secret: \"$customSecret\"")
+            }
         }
 
         val finalContent = if (prefixLines.isEmpty()) {
             updatedLines.joinToString("\n")
         } else {
-            prefixLines.joinToString("\n") + "\n" + updatedLines.joinToString("\n")
+            prefixLines.joinToString("\n") +
+                "\n" +
+                updatedLines.joinToString("\n")
         }
 
-        runtimeConfigFile.writeText(finalContent, StandardCharsets.UTF_8)
+        runtimeConfigFile.writeText(
+            finalContent,
+            StandardCharsets.UTF_8
+        )
+
         return runtimeConfigFile
     }
 
@@ -311,7 +401,9 @@ class WindowsMihomoController(
             "-d", coreDir.absolutePath,
             "-f", configToUse.absolutePath
         )
+
         println("[Mihomo] Starting command: ${args.joinToString(" ")}")
+
         return ProcessBuilder(args)
             .directory(coreDir)
             .redirectErrorStream(true)
@@ -328,19 +420,25 @@ class WindowsMihomoController(
 
             if (!coreDir.isDirectory) {
                 return@withContext Result.failure(
-                    IllegalStateException("Core directory not found: ${coreDir.absolutePath}")
+                    IllegalStateException(
+                        "Core directory not found: ${coreDir.absolutePath}"
+                    )
                 )
             }
 
             if (!coreExe.isFile) {
                 return@withContext Result.failure(
-                    IllegalStateException("Mihomo executable not found: ${coreExe.absolutePath}")
+                    IllegalStateException(
+                        "Mihomo executable not found: ${coreExe.absolutePath}"
+                    )
                 )
             }
 
             if (!configFile.isFile) {
                 return@withContext Result.failure(
-                    IllegalStateException("Config file not found: ${configFile.absolutePath}")
+                    IllegalStateException(
+                        "Config file not found: ${configFile.absolutePath}"
+                    )
                 )
             }
 
@@ -349,13 +447,22 @@ class WindowsMihomoController(
             }
 
             val activeConfig = prepareRuntimeConfig()
+
             var newProcess = launchProcess(activeConfig)
+
             delay(1000)
 
             if (!newProcess.isAlive && configFile.isFile) {
-                val errTail = runCatching { logFile.readText().takeLast(2000) }.getOrDefault("")
+                val errTail = runCatching {
+                    logFile.readText().takeLast(2000)
+                }.getOrDefault("")
+
                 if (errTail.contains("Parse config error", ignoreCase = true)) {
-                    println("[Mihomo] Runtime config parse warning, fallback to original config.yaml")
+                    println(
+                        "[Mihomo] Runtime config parse warning, " +
+                            "fallback to original config.yaml"
+                    )
+
                     newProcess = launchProcess(configFile)
                     delay(1000)
                 }
@@ -371,19 +478,27 @@ class WindowsMihomoController(
 
                 return@withContext Result.failure(
                     IllegalStateException(
-                        "Mihomo exited during startup. Exit code: $exitCode\n$logContent"
+                        "Mihomo exited during startup. " +
+                            "Exit code: $exitCode\n$logContent"
                     )
                 )
             }
 
             process = newProcess
+
             syncEffectiveAddressesFromConfig()
+
             prevConnMap.clear()
             prevGlobalUploadTotal = -1L
             prevGlobalDownloadTotal = -1L
             lastSampleTimeMs = System.currentTimeMillis()
 
-            println("[Mihomo] Core started, proxy=$activeListenAddress, controller=$activeControllerAddress")
+            println(
+                "[Mihomo] Core started, " +
+                    "proxy=$activeListenAddress, " +
+                    "controller=$activeControllerAddress"
+            )
+
             Result.success(Unit)
 
         } catch (e: Exception) {
@@ -399,7 +514,12 @@ class WindowsMihomoController(
 
             if (currentProcess != null && currentProcess.isAlive) {
                 currentProcess.destroy()
-                val stopped = currentProcess.waitFor(2, TimeUnit.SECONDS)
+
+                val stopped = currentProcess.waitFor(
+                    2,
+                    TimeUnit.SECONDS
+                )
+
                 if (!stopped) {
                     currentProcess.destroyForcibly()
                     currentProcess.waitFor(2, TimeUnit.SECONDS)
@@ -407,21 +527,30 @@ class WindowsMihomoController(
             }
 
             process = null
+
             prevConnMap.clear()
             prevGlobalUploadTotal = -1L
             prevGlobalDownloadTotal = -1L
             lastSampleTimeMs = 0L
+
             println("[Mihomo] Core stopped")
+
             Result.success(Unit)
+
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
-    suspend fun setSystemProxy(enabled: Boolean, listenAddress: String? = null): Result<String> {
+    suspend fun setSystemProxy(
+        enabled: Boolean,
+        listenAddress: String? = null
+    ): Result<String> {
         val info = syncEffectiveAddressesFromConfig()
+
         val targetServer = if (enabled) {
-            (listenAddress ?: info.systemProxyListen).ifBlank { defaultProxyServer }
+            (listenAddress ?: info.systemProxyListen)
+                .ifBlank { defaultProxyServer }
         } else {
             info.systemProxyListen.ifBlank { defaultProxyServer }
         }
@@ -430,142 +559,245 @@ class WindowsMihomoController(
             enabled = enabled,
             proxyServer = targetServer
         )
+
         return if (res.isSuccess) {
             Result.success(targetServer)
         } else {
-            Result.failure(res.exceptionOrNull() ?: IllegalStateException("设置系统代理失败"))
+            Result.failure(
+                res.exceptionOrNull()
+                    ?: IllegalStateException("设置系统代理失败")
+            )
         }
     }
 
-    private fun newAuthorizedRequestBuilder(urlStr: String): HttpRequest.Builder {
+    private fun newAuthorizedRequestBuilder(
+        urlStr: String
+    ): HttpRequest.Builder {
         val builder = HttpRequest.newBuilder()
             .uri(URI.create(urlStr))
             .timeout(Duration.ofSeconds(2))
             .header("Accept", "application/json")
+
         val secret = getEffectiveSecret()
+
         if (secret.isNotBlank()) {
             builder.header("Authorization", "Bearer $secret")
         }
+
         return builder
     }
 
-    private fun sendPatchJson(urlStr: String, jsonBody: String): Pair<Int, String> {
+    private fun sendPatchJson(
+        urlStr: String,
+        jsonBody: String
+    ): Pair<Int, String> {
         val request = newAuthorizedRequestBuilder(urlStr)
-            .header("Content-Type", "application/json; charset=utf-8")
-            .method("PATCH", HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
+            .header(
+                "Content-Type",
+                "application/json; charset=utf-8"
+            )
+            .method(
+                "PATCH",
+                HttpRequest.BodyPublishers.ofString(
+                    jsonBody,
+                    StandardCharsets.UTF_8
+                )
+            )
             .build()
 
-        val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        val response = httpClient.send(
+            request,
+            HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
+        )
+
         return response.statusCode() to response.body().orEmpty()
     }
 
-    suspend fun setMode(mode: String): Result<Unit> = withContext(Dispatchers.IO) {
-        currentMode = mode
-        if (!isRunning()) {
-            return@withContext Result.success(Unit)
-        }
+    suspend fun setMode(mode: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            currentMode = mode
 
-        val apiMode = mapUiModeToApiMode(mode)
-        val urlStr = "${getControllerBaseUrl().trimEnd('/')}/configs"
-        val body = """{"mode":"$apiMode"}"""
-
-        return@withContext try {
-            val (code, respBody) = sendPatchJson(urlStr, body)
-            if (code in 200..299) {
-                Result.success(Unit)
-            } else {
-                Result.failure(IllegalStateException("切换模式失败 (HTTP $code):$respBody"))
+            if (!isRunning()) {
+                return@withContext Result.success(Unit)
             }
-        } catch (e: Exception) {
-            Result.failure(IllegalStateException("无法连接控制接口 $urlStr:${e.message}", e))
-        }
-    }
 
-    suspend fun setTunEnabled(enabled: Boolean): Result<String> = withContext(Dispatchers.IO) {
-        if (!isRunning()) {
-            return@withContext Result.success(if (enabled) "TUN 已开启" else "TUN 已关闭")
-        }
-        val urlStr = "${getControllerBaseUrl().trimEnd('/')}/configs"
-        val body = """{"tun":{"enable":$enabled}}"""
-        return@withContext try {
-            val (code, respBody) = sendPatchJson(urlStr, body)
-            if (code in 200..299) {
-                Result.success(if (enabled) "TUN 已开启" else "TUN 已关闭")
-            } else {
-                Result.failure(IllegalStateException("TUN 设置失败 (HTTP $code):$respBody"))
-            }
-        } catch (e: Exception) {
-            Result.failure(IllegalStateException("控制接口请求异常: ${e.message}", e))
-        }
-    }
+            val apiMode = mapUiModeToApiMode(mode)
+            val urlStr = "${getControllerBaseUrl().trimEnd('/')}/configs"
+            val body = """{"mode":"$apiMode"}"""
 
-    suspend fun setDnsEnabled(enabled: Boolean): Result<String> = withContext(Dispatchers.IO) {
-        val info = syncEffectiveAddressesFromConfig()
-        Result.success(if (enabled) "DNS 服务器已监听在 ${info.dnsListen}" else "DNS 服务器已关闭")
-    }
+            return@withContext try {
+                val (code, respBody) = sendPatchJson(
+                    urlStr,
+                    body
+                )
 
-    suspend fun setHttpSocksEnabled(enabled: Boolean): Result<String> = withContext(Dispatchers.IO) {
-        val info = syncEffectiveAddressesFromConfig()
-        if (enabled && !isRunning()) {
-            val startRes = startCore()
-            if (startRes.isFailure) {
-                return@withContext Result.failure(
-                    startRes.exceptionOrNull() ?: IllegalStateException("启动 HTTP/Socks5 监听失败")
+                if (code in 200..299) {
+                    Result.success(Unit)
+                } else {
+                    Result.failure(
+                        IllegalStateException(
+                            "切换模式失败 (HTTP $code):$respBody"
+                        )
+                    )
+                }
+
+            } catch (e: Exception) {
+                Result.failure(
+                    IllegalStateException(
+                        "无法连接控制接口 $urlStr:${e.message}",
+                        e
+                    )
                 )
             }
         }
-        Result.success(if (enabled) "HTTP 与 Socks5 已监听在 ${info.httpSocksListen}" else "HTTP 与 Socks5 已关闭")
-    }
 
-    /**
-     * 外部控制开关：
-     * 开启时确保内核及 external-controller 就绪，并自动通过系统浏览器打开外部网页控制面板
-     */
-    suspend fun setExternalCtrlEnabled(enabled: Boolean, openWebUi: Boolean = true): Result<String> =
+    suspend fun setTunEnabled(enabled: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
-            val info = syncEffectiveAddressesFromConfig()
-            if (!enabled) {
-                return@withContext Result.success("外部控制已关闭")
+            if (!isRunning()) {
+                return@withContext Result.success(
+                    if (enabled) "TUN 已开启" else "TUN 已关闭"
+                )
             }
 
-            if (!isRunning()) {
+            val urlStr = "${getControllerBaseUrl().trimEnd('/')}/configs"
+            val body = """{"tun":{"enable":$enabled}}"""
+
+            return@withContext try {
+                val (code, respBody) = sendPatchJson(
+                    urlStr,
+                    body
+                )
+
+                if (code in 200..299) {
+                    Result.success(
+                        if (enabled) "TUN 已开启" else "TUN 已关闭"
+                    )
+                } else {
+                    Result.failure(
+                        IllegalStateException(
+                            "TUN 设置失败 (HTTP $code):$respBody"
+                        )
+                    )
+                }
+
+            } catch (e: Exception) {
+                Result.failure(
+                    IllegalStateException(
+                        "控制接口请求异常: ${e.message}",
+                        e
+                    )
+                )
+            }
+        }
+
+    suspend fun setDnsEnabled(enabled: Boolean): Result<String> =
+        withContext(Dispatchers.IO) {
+            val info = syncEffectiveAddressesFromConfig()
+
+            Result.success(
+                if (enabled) {
+                    "DNS 服务器已监听在 ${info.dnsListen}"
+                } else {
+                    "DNS 服务器已关闭"
+                }
+            )
+        }
+
+    suspend fun setHttpSocksEnabled(enabled: Boolean): Result<String> =
+        withContext(Dispatchers.IO) {
+            val info = syncEffectiveAddressesFromConfig()
+
+            if (enabled && !isRunning()) {
                 val startRes = startCore()
+
                 if (startRes.isFailure) {
                     return@withContext Result.failure(
-                        startRes.exceptionOrNull() ?: IllegalStateException("启动外部控制接口失败")
+                        startRes.exceptionOrNull()
+                            ?: IllegalStateException("启动 HTTP/Socks5 监听失败")
                     )
                 }
             }
 
-            val baseUrl = getControllerBaseUrl().trimEnd('/')
-            val secret = getEffectiveSecret()
-            val host = activeControllerAddress.substringBefore(":", "127.0.0.1")
-            val port = activeControllerAddress.substringAfter(":", "9090")
-
-            val webDashboardUrl = endpointConfig.externalWebUiUrl?.takeIf { it.isNotBlank() }
-                ?: buildString {
-                    append("$baseUrl/ui")
-                    if (secret.isNotBlank()) {
-                        append("?hostname=$host&port=$port&secret=$secret")
-                    }
+            Result.success(
+                if (enabled) {
+                    "HTTP 与 Socks5 已监听在 ${info.httpSocksListen}"
+                } else {
+                    "HTTP 与 Socks5 已关闭"
                 }
+            )
+        }
 
-            if (openWebUi) {
-                runCatching {
-                    if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-                        Desktop.getDesktop().browse(URI.create(webDashboardUrl))
-                    }
+    suspend fun setExternalCtrlEnabled(
+        enabled: Boolean,
+        openWebUi: Boolean = true
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val info = syncEffectiveAddressesFromConfig()
+
+        if (!enabled) {
+            return@withContext Result.success("外部控制已关闭")
+        }
+
+        if (!isRunning()) {
+            val startRes = startCore()
+
+            if (startRes.isFailure) {
+                return@withContext Result.failure(
+                    startRes.exceptionOrNull()
+                        ?: IllegalStateException("启动外部控制接口失败")
+                )
+            }
+        }
+
+        val baseUrl = getControllerBaseUrl().trimEnd('/')
+        val secret = getEffectiveSecret()
+
+        val host = activeControllerAddress.substringBefore(
+            ":",
+            "127.0.0.1"
+        )
+
+        val port = activeControllerAddress.substringAfter(
+            ":",
+            "9090"
+        )
+
+        val webDashboardUrl =
+            endpointConfig.externalWebUiUrl?.takeIf {
+                it.isNotBlank()
+            } ?: buildString {
+                append("$baseUrl/ui")
+
+                if (secret.isNotBlank()) {
+                    append("?hostname=$host&port=$port&secret=$secret")
                 }
             }
 
-            Result.success("外部控制已开启 (${info.externalCtrlListen})")
+        if (openWebUi) {
+            runCatching {
+                if (
+                    Desktop.isDesktopSupported() &&
+                    Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)
+                ) {
+                    Desktop.getDesktop().browse(
+                        URI.create(webDashboardUrl)
+                    )
+                }
+            }
         }
+
+        Result.success(
+            "外部控制已开启 (${info.externalCtrlListen})"
+        )
+    }
 
     fun scanExternalReferences(): List<ExternalReferenceInfo> {
         val refs = ArrayList<ExternalReferenceInfo>()
 
         if (configFile.isFile) {
-            val lines = runCatching { configFile.readLines(StandardCharsets.UTF_8) }.getOrDefault(emptyList())
+            val lines = runCatching {
+                configFile.readLines(StandardCharsets.UTF_8)
+            }.getOrDefault(emptyList())
+
             var currentSection = ""
             var currentProviderName = ""
             var currentProviderType = ""
@@ -576,11 +808,14 @@ class WindowsMihomoController(
                     refs.add(
                         ExternalReferenceInfo(
                             name = currentProviderName,
-                            type = currentProviderType.ifBlank { currentSection },
+                            type = currentProviderType.ifBlank {
+                                currentSection
+                            },
                             detail = currentProviderDetail
                         )
                     )
                 }
+
                 currentProviderName = ""
                 currentProviderType = ""
                 currentProviderDetail = ""
@@ -588,47 +823,103 @@ class WindowsMihomoController(
 
             for (rawLine in lines) {
                 val trimmed = rawLine.trim()
-                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
 
-                if (!rawLine.startsWith(" ") && !rawLine.startsWith("\t") && trimmed.endsWith(":")) {
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                    continue
+                }
+
+                if (
+                    !rawLine.startsWith(" ") &&
+                    !rawLine.startsWith("\t") &&
+                    trimmed.endsWith(":")
+                ) {
                     flushProvider()
+
                     val topKey = trimmed.removeSuffix(":").trim()
+
                     currentSection = when (topKey) {
                         "rule-providers" -> "Rule Provider"
                         "proxy-providers" -> "Proxy Provider"
                         "geox-url" -> "GeoX URL"
                         else -> ""
                     }
+
                     continue
                 }
 
-                if (currentSection == "Rule Provider" || currentSection == "Proxy Provider") {
-                    val indent = rawLine.indexOfFirst { !it.isWhitespace() }
+                if (
+                    currentSection == "Rule Provider" ||
+                    currentSection == "Proxy Provider"
+                ) {
+                    val indent = rawLine.indexOfFirst {
+                        !it.isWhitespace()
+                    }
+
                     if (indent in 1..4 && trimmed.endsWith(":")) {
                         flushProvider()
-                        currentProviderName = trimmed.removeSuffix(":").trim()
-                    } else if (currentProviderName.isNotBlank() && trimmed.contains(":")) {
+
+                        currentProviderName =
+                            trimmed.removeSuffix(":").trim()
+
+                    } else if (
+                        currentProviderName.isNotBlank() &&
+                        trimmed.contains(":")
+                    ) {
                         val k = trimmed.substringBefore(":").trim()
-                        val v = trimmed.substringAfter(":").trim().trim('"', '\'')
+
+                        val v = trimmed.substringAfter(":")
+                            .trim()
+                            .trim('"', '\'')
+
                         when (k) {
-                            "type" -> currentProviderType = "$currentSection ($v)"
-                            "url", "path" -> if (currentProviderDetail.isBlank()) currentProviderDetail = v
+                            "type" -> {
+                                currentProviderType =
+                                    "$currentSection ($v)"
+                            }
+
+                            "url", "path" -> {
+                                if (currentProviderDetail.isBlank()) {
+                                    currentProviderDetail = v
+                                }
+                            }
                         }
                     }
-                } else if (currentSection == "GeoX URL" && trimmed.contains(":")) {
+
+                } else if (
+                    currentSection == "GeoX URL" &&
+                    trimmed.contains(":")
+                ) {
                     val k = trimmed.substringBefore(":").trim()
-                    val v = trimmed.substringAfter(":").trim().trim('"', '\'')
+
+                    val v = trimmed.substringAfter(":")
+                        .trim()
+                        .trim('"', '\'')
+
                     if (v.isNotBlank()) {
-                        refs.add(ExternalReferenceInfo(name = k, type = "Geo 数据库", detail = v))
+                        refs.add(
+                            ExternalReferenceInfo(
+                                name = k,
+                                type = "Geo 数据库",
+                                detail = v
+                            )
+                        )
                     }
                 }
             }
+
             flushProvider()
         }
 
-        val geoFiles = listOf("Country.mmdb", "geoip.dat", "geosite.dat", "ASN.mmdb")
+        val geoFiles = listOf(
+            "Country.mmdb",
+            "geoip.dat",
+            "geosite.dat",
+            "ASN.mmdb"
+        )
+
         for (fileName in geoFiles) {
             val f = File(coreDir, fileName)
+
             if (f.isFile) {
                 refs.add(
                     ExternalReferenceInfo(
@@ -643,13 +934,22 @@ class WindowsMihomoController(
         return refs
     }
 
-    suspend fun sampleRealTraffic(mode: String = currentMode): TrafficSample = withContext(Dispatchers.IO) {
+    // ============================================================
+    // 实时流量与连接统计
+    // ============================================================
+
+    suspend fun sampleRealTraffic(
+        mode: String = currentMode
+    ): TrafficSample = withContext(Dispatchers.IO) {
+
         val externalRefs = scanExternalReferences()
+
         if (!isRunning()) {
             prevConnMap.clear()
             prevGlobalUploadTotal = -1L
             prevGlobalDownloadTotal = -1L
             lastSampleTimeMs = 0L
+
             return@withContext TrafficSample(
                 speeds = RealtimeTrafficSpeeds(),
                 deltaStats = PersistentTrafficStats(),
@@ -660,53 +960,109 @@ class WindowsMihomoController(
         }
 
         val nowMs = System.currentTimeMillis()
+
         val elapsedSec = if (lastSampleTimeMs > 0L) {
-            max(0.25, (nowMs - lastSampleTimeMs) / 1000.0)
+            max(
+                0.25,
+                (nowMs - lastSampleTimeMs) / 1000.0
+            )
         } else {
             1.0
         }
+
         lastSampleTimeMs = nowMs
 
-        val urlStr = "${getControllerBaseUrl().trimEnd('/')}/connections"
+        val urlStr =
+            "${getControllerBaseUrl().trimEnd('/')}/connections"
+
         val jsonText = runCatching {
             val request = newAuthorizedRequestBuilder(urlStr)
                 .GET()
                 .build()
-            val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-            if (response.statusCode() in 200..299) response.body().orEmpty() else ""
+
+            val response = httpClient.send(
+                request,
+                HttpResponse.BodyHandlers.ofString(
+                    StandardCharsets.UTF_8
+                )
+            )
+
+            if (response.statusCode() in 200..299) {
+                response.body().orEmpty()
+            } else {
+                ""
+            }
+
         }.getOrDefault("")
 
+        // 控制接口暂时不可用时，保留上一次成功采样的连接数。
         if (jsonText.isBlank()) {
+            val lastConnectionCount = prevConnMap.size.toLong()
+
             return@withContext TrafficSample(
                 speeds = RealtimeTrafficSpeeds(),
-                deltaStats = PersistentTrafficStats(),
-                activeConnections = prevConnMap.size.toLong(),
+                deltaStats = PersistentTrafficStats(
+                    connectedCount = lastConnectionCount
+                ),
+                activeConnections = lastConnectionCount,
                 activeConnectionsList = emptyList(),
                 externalRefsList = externalRefs
             )
         }
 
-        val globalUploadTotal = extractTopLevelLong(jsonText, "uploadTotal")
-        val globalDownloadTotal = extractTopLevelLong(jsonText, "downloadTotal")
+        val globalUploadTotal = extractTopLevelLong(
+            jsonText,
+            "uploadTotal"
+        )
+
+        val globalDownloadTotal = extractTopLevelLong(
+            jsonText,
+            "downloadTotal"
+        )
 
         var globalUpDelta = 0L
         var globalDownDelta = 0L
-        if (globalUploadTotal != null && globalUploadTotal >= 0L) {
-            if (prevGlobalUploadTotal >= 0L && globalUploadTotal >= prevGlobalUploadTotal) {
-                globalUpDelta = globalUploadTotal - prevGlobalUploadTotal
+
+        if (
+            globalUploadTotal != null &&
+            globalUploadTotal >= 0L
+        ) {
+            if (
+                prevGlobalUploadTotal >= 0L &&
+                globalUploadTotal >= prevGlobalUploadTotal
+            ) {
+                globalUpDelta =
+                    globalUploadTotal - prevGlobalUploadTotal
             }
+
             prevGlobalUploadTotal = globalUploadTotal
         }
-        if (globalDownloadTotal != null && globalDownloadTotal >= 0L) {
-            if (prevGlobalDownloadTotal >= 0L && globalDownloadTotal >= prevGlobalDownloadTotal) {
-                globalDownDelta = globalDownloadTotal - prevGlobalDownloadTotal
+
+        if (
+            globalDownloadTotal != null &&
+            globalDownloadTotal >= 0L
+        ) {
+            if (
+                prevGlobalDownloadTotal >= 0L &&
+                globalDownloadTotal >= prevGlobalDownloadTotal
+            ) {
+                globalDownDelta =
+                    globalDownloadTotal - prevGlobalDownloadTotal
             }
+
             prevGlobalDownloadTotal = globalDownloadTotal
         }
 
+        // 解析 Mihomo 当前全部活动连接。
         val parsedConns = parseConnectionsJson(jsonText)
-        val currentMap = HashMap<String, ConnBytes>(parsedConns.size)
-        val activeInfoList = ArrayList<ActiveConnectionInfo>(parsedConns.size)
+
+        val currentMap = HashMap<String, ConnBytes>(
+            parsedConns.size
+        )
+
+        val activeInfoList = ArrayList<ActiveConnectionInfo>(
+            parsedConns.size
+        )
 
         var directUpDelta = 0L
         var directDownDelta = 0L
@@ -715,16 +1071,32 @@ class WindowsMihomoController(
         var newConnCount = 0L
 
         for (item in parsedConns) {
-            currentMap[item.id] = ConnBytes(item.upload, item.download)
+            currentMap[item.id] = ConnBytes(
+                item.upload,
+                item.download
+            )
+
             val prev = prevConnMap[item.id]
+
             if (prev == null) {
                 newConnCount += 1L
             }
 
-            val upInc = max(0L, item.upload - (prev?.upload ?: 0L))
-            val downInc = max(0L, item.download - (prev?.download ?: 0L))
+            val upInc = max(
+                0L,
+                item.upload - (prev?.upload ?: 0L)
+            )
 
-            val isDirect = isDirectChain(item.chains, mode)
+            val downInc = max(
+                0L,
+                item.download - (prev?.download ?: 0L)
+            )
+
+            val isDirect = isDirectChain(
+                item.chains,
+                mode
+            )
+
             if (upInc > 0L || downInc > 0L) {
                 if (isDirect) {
                     directUpDelta += upInc
@@ -755,10 +1127,21 @@ class WindowsMihomoController(
             )
         }
 
-        val accountedUp = directUpDelta + proxyUpDelta
-        val accountedDown = directDownDelta + proxyDownDelta
-        val uncountedUp = max(0L, globalUpDelta - accountedUp)
-        val uncountedDown = max(0L, globalDownDelta - accountedDown)
+        val accountedUp =
+            directUpDelta + proxyUpDelta
+
+        val accountedDown =
+            directDownDelta + proxyDownDelta
+
+        val uncountedUp = max(
+            0L,
+            globalUpDelta - accountedUp
+        )
+
+        val uncountedDown = max(
+            0L,
+            globalDownDelta - accountedDown
+        )
 
         if (uncountedUp > 0L || uncountedDown > 0L) {
             if (mode == "直连") {
@@ -768,18 +1151,30 @@ class WindowsMihomoController(
                 proxyUpDelta += uncountedUp
                 proxyDownDelta += uncountedDown
             }
+
             if (newConnCount == 0L) {
                 newConnCount = 1L
             }
         }
 
+        // 保存本次连接快照，用于下一次计算流量增量。
         prevConnMap.clear()
         prevConnMap.putAll(currentMap)
 
-        val dUpRate = (directUpDelta / elapsedSec).toLong()
-        val dDownRate = (directDownDelta / elapsedSec).toLong()
-        val pUpRate = (proxyUpDelta / elapsedSec).toLong()
-        val pDownRate = (proxyDownDelta / elapsedSec).toLong()
+        val dUpRate =
+            (directUpDelta / elapsedSec).toLong()
+
+        val dDownRate =
+            (directDownDelta / elapsedSec).toLong()
+
+        val pUpRate =
+            (proxyUpDelta / elapsedSec).toLong()
+
+        val pDownRate =
+            (proxyDownDelta / elapsedSec).toLong()
+
+        // 真正的当前连接数，以 Mihomo /connections 返回的数组长度为准。
+        val actualConnectionCount = parsedConns.size.toLong()
 
         TrafficSample(
             speeds = RealtimeTrafficSpeeds(
@@ -788,32 +1183,61 @@ class WindowsMihomoController(
                 proxyUploadSpeed = formatRate(pUpRate),
                 proxyDownloadSpeed = formatRate(pDownRate)
             ),
+
             deltaStats = PersistentTrafficStats(
-                connectedCount = 0L,
+                // 修复：不再硬编码为 0。
+                connectedCount = actualConnectionCount,
+
                 forwardedCount = newConnCount,
+
                 directUploadBytes = directUpDelta,
                 directDownloadBytes = directDownDelta,
+
                 proxyUploadBytes = proxyUpDelta,
                 proxyDownloadBytes = proxyDownDelta
             ),
-            activeConnections = parsedConns.size.toLong(),
+
+            activeConnections = actualConnectionCount,
             activeConnectionsList = activeInfoList,
             externalRefsList = externalRefs
         )
     }
 
-    private fun extractTopLevelLong(json: String, key: String): Long? {
+    private fun extractTopLevelLong(
+        json: String,
+        key: String
+    ): Long? {
         val arrIdx = json.indexOf("\"connections\"")
-        val headerPart = if (arrIdx > 0) json.substring(0, arrIdx) else json
+
+        val headerPart = if (arrIdx > 0) {
+            json.substring(0, arrIdx)
+        } else {
+            json
+        }
+
         return extractJsonLong(headerPart, key)
     }
 
-    private fun isDirectChain(chains: List<String>, mode: String): Boolean {
+    private fun isDirectChain(
+        chains: List<String>,
+        mode: String
+    ): Boolean {
         if (mode == "直连") return true
-        if (chains.isEmpty()) return mode == "直连"
+
+        if (chains.isEmpty()) {
+            return mode == "直连"
+        }
+
         val last = chains.lastOrNull()?.uppercase()
-        if (last == "DIRECT" && chains.size == 1) return true
-        if (chains.any { it.equals("DIRECT", ignoreCase = true) } &&
+
+        if (last == "DIRECT" && chains.size == 1) {
+            return true
+        }
+
+        if (
+            chains.any {
+                it.equals("DIRECT", ignoreCase = true)
+            } &&
             chains.none {
                 !it.equals("DIRECT", ignoreCase = true) &&
                     !it.startsWith("GLOBAL", ignoreCase = true) &&
@@ -824,6 +1248,7 @@ class WindowsMihomoController(
         ) {
             return true
         }
+
         return false
     }
 
@@ -836,59 +1261,164 @@ class WindowsMihomoController(
         val processName: String
     )
 
-    private fun parseConnectionsJson(json: String): List<ParsedConn> {
-        val result = ArrayList<ParsedConn>()
-        val arrayStart = json.indexOf("\"connections\"")
-        if (arrayStart < 0) return result
-        val bracketStart = json.indexOf('[', arrayStart)
-        if (bracketStart < 0) return result
+    /**
+     * 解析 Mihomo /connections JSON。
+     *
+     * 修复重点：
+     * connections 是一个 JSON 数组。
+     * 从数组内部开始遍历时，初始深度必须为 1。
+     */
+    private fun parseConnectionsJson(
+        json: String
+    ): List<ParsedConn> {
 
-        var depth = 0
+        val result = ArrayList<ParsedConn>()
+
+        val arrayStart = json.indexOf("\"connections\"")
+
+        if (arrayStart < 0) {
+            return result
+        }
+
+        val bracketStart = json.indexOf(
+            '[',
+            arrayStart
+        )
+
+        if (bracketStart < 0) {
+            return result
+        }
+
+        // 关键修复：数组本身处于第一层。
+        var depth = 1
+
         var objStart = -1
         var inString = false
         var escape = false
 
-        for (i in bracketStart until json.length) {
+        for (i in (bracketStart + 1) until json.length) {
             val ch = json[i]
+
             if (escape) {
                 escape = false
                 continue
             }
+
             if (ch == '\\' && inString) {
                 escape = true
                 continue
             }
+
             if (ch == '"') {
                 inString = !inString
                 continue
             }
-            if (inString) continue
+
+            if (inString) {
+                continue
+            }
 
             when (ch) {
                 '{' -> {
-                    if (depth == 1) objStart = i
+                    if (depth == 1) {
+                        objStart = i
+                    }
+
                     depth++
                 }
+
                 '}' -> {
                     depth--
-                    if (depth == 1 && objStart >= 0) {
-                        val objStr = json.substring(objStart, i + 1)
-                        val id = extractJsonString(objStr, "id") ?: "conn_$i"
-                        val up = extractJsonLong(objStr, "upload") ?: 0L
-                        val down = extractJsonLong(objStr, "download") ?: 0L
-                        val chains = extractJsonStringArray(objStr, "chains")
 
-                        val host = extractJsonString(objStr, "host").orEmpty()
-                        val sniffHost = extractJsonString(objStr, "sniffHost").orEmpty()
-                        val destIp = extractJsonString(objStr, "destinationIP").orEmpty()
-                        val destPort = extractJsonString(objStr, "destinationPort").orEmpty()
-                        val process = extractJsonString(objStr, "process").orEmpty()
-                            .ifBlank { extractJsonString(objStr, "processPath").orEmpty().substringAfterLast('\\').substringAfterLast('/') }
+                    if (depth == 1 && objStart >= 0) {
+                        val objStr = json.substring(
+                            objStart,
+                            i + 1
+                        )
+
+                        val id = extractJsonString(
+                            objStr,
+                            "id"
+                        ) ?: "conn_$i"
+
+                        val up = extractJsonLong(
+                            objStr,
+                            "upload"
+                        ) ?: 0L
+
+                        val down = extractJsonLong(
+                            objStr,
+                            "download"
+                        ) ?: 0L
+
+                        val chains = extractJsonStringArray(
+                            objStr,
+                            "chains"
+                        )
+
+                        val host = extractJsonString(
+                            objStr,
+                            "host"
+                        ).orEmpty()
+
+                        val sniffHost = extractJsonString(
+                            objStr,
+                            "sniffHost"
+                        ).orEmpty()
+
+                        val destIp = extractJsonString(
+                            objStr,
+                            "destinationIP"
+                        ).orEmpty()
+
+                        val destPort = extractJsonString(
+                            objStr,
+                            "destinationPort"
+                        ).orEmpty()
+
+                        val process = extractJsonString(
+                            objStr,
+                            "process"
+                        ).orEmpty().ifBlank {
+                            extractJsonString(
+                                objStr,
+                                "processPath"
+                            ).orEmpty()
+                                .substringAfterLast('\\')
+                                .substringAfterLast('/')
+                        }
 
                         val resolvedHost = when {
-                            host.isNotBlank() -> if (destPort.isNotBlank() && !host.contains(":")) "$host:$destPort" else host
-                            sniffHost.isNotBlank() -> if (destPort.isNotBlank() && !sniffHost.contains(":")) "$sniffHost:$destPort" else sniffHost
-                            destIp.isNotBlank() -> if (destPort.isNotBlank()) "$destIp:$destPort" else destIp
+                            host.isNotBlank() -> {
+                                if (
+                                    destPort.isNotBlank() &&
+                                    !host.contains(":")
+                                ) {
+                                    "$host:$destPort"
+                                } else {
+                                    host
+                                }
+                            }
+
+                            sniffHost.isNotBlank() -> {
+                                if (
+                                    destPort.isNotBlank() &&
+                                    !sniffHost.contains(":")
+                                ) {
+                                    "$sniffHost:$destPort"
+                                } else {
+                                    sniffHost
+                                }
+                            }
+
+                            destIp.isNotBlank() -> {
+                                if (destPort.isNotBlank()) {
+                                    "$destIp:$destPort"
+                                } else {
+                                    destIp
+                                }
+                            }
+
                             else -> id
                         }
 
@@ -902,34 +1432,87 @@ class WindowsMihomoController(
                                 processName = process
                             )
                         )
+
                         objStart = -1
                     }
                 }
+
                 ']' -> {
-                    if (depth <= 1) break
+                    if (depth == 1) {
+                        break
+                    }
                 }
             }
         }
+
         return result
     }
 
-    private fun extractJsonString(obj: String, key: String): String? {
-        val pattern = Regex("\"$key\"\\s*:\\s*\"([^\"]*)\"")
-        return pattern.find(obj)?.groupValues?.getOrNull(1)
+    private fun extractJsonString(
+        obj: String,
+        key: String
+    ): String? {
+        val pattern = Regex(
+            "\"$key\"\\s*:\\s*\"([^\"]*)\""
+        )
+
+        return pattern.find(obj)
+            ?.groupValues
+            ?.getOrNull(1)
     }
 
-    private fun extractJsonLong(obj: String, key: String): Long? {
-        val pattern = Regex("\"$key\"\\s*:\\s*(-?\\d+)")
-        return pattern.find(obj)?.groupValues?.getOrNull(1)?.toLongOrNull()
+    private fun extractJsonLong(
+        obj: String,
+        key: String
+    ): Long? {
+        val pattern = Regex(
+            "\"$key\"\\s*:\\s*(-?\\d+)"
+        )
+
+        return pattern.find(obj)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toLongOrNull()
     }
 
-    private fun extractJsonStringArray(obj: String, key: String): List<String> {
+    private fun extractJsonStringArray(
+        obj: String,
+        key: String
+    ): List<String> {
         val keyIdx = obj.indexOf("\"$key\"")
-        if (keyIdx < 0) return emptyList()
-        val arrStart = obj.indexOf('[', keyIdx)
-        val arrEnd = obj.indexOf(']', arrStart + 1)
-        if (arrStart < 0 || arrEnd < 0) return emptyList()
-        val inner = obj.substring(arrStart + 1, arrEnd)
-        return Regex("\"([^\"]*)\"").findAll(inner).map { it.groupValues[1] }.toList()
+
+        if (keyIdx < 0) {
+            return emptyList()
+        }
+
+        val arrStart = obj.indexOf(
+            '[',
+            keyIdx
+        )
+
+        if (arrStart < 0) {
+            return emptyList()
+        }
+
+        val arrEnd = obj.indexOf(
+            ']',
+            arrStart + 1
+        )
+
+        if (arrEnd < 0) {
+            return emptyList()
+        }
+
+        val inner = obj.substring(
+            arrStart + 1,
+            arrEnd
+        )
+
+        return Regex("\"([^\"]*)\"")
+            .findAll(inner)
+            .map {
+                it.groupValues[1]
+            }
+            .toList()
     }
 }

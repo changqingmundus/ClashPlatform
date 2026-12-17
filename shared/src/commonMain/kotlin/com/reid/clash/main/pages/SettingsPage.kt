@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.widthIn
 
 private val SettingsLightBg = Color(0xFFF8FAFC)
 private val SettingsLightPrimaryBlue = Color(0xFF28558D)
@@ -72,7 +73,7 @@ private val SettingsLightAccentBlue = Color(0xFF1F5493)
 private val SettingsLightSelectedContainer = Color(0xFFD8E5FA)
 private val SettingsLightSubtleCardBg = Color(0xFFEEF1FA)
 private val SettingsLightTitleText = Color(0xFF1E293B)
-private val SettingsLightBodyText = Color(0xFF475569)
+private val SettingsLightBodyText = Color(0xFF1E293B)
 private val SettingsLightMutedText = Color(0xFF64748B)
 private val SettingsLightBorderBlue = Color(0xFF28558D)
 
@@ -417,6 +418,7 @@ private fun settingsStringsFor(lang: SettingsResolvedLang): SettingsStrings {
             openReleasesBtn = "前往 GitHub 下載",
             laterBtn = "稍後再說"
         )
+
         SettingsResolvedLang.EN -> SettingsStrings(
             catPrivileged = "Privileged",
             catApp = "App",
@@ -570,6 +572,7 @@ private fun settingsStringsFor(lang: SettingsResolvedLang): SettingsStrings {
             openReleasesBtn = "Open GitHub Releases",
             laterBtn = "Later"
         )
+
         SettingsResolvedLang.JA -> SettingsStrings(
             catPrivileged = "特権モード",
             catApp = "アプリ",
@@ -723,6 +726,7 @@ private fun settingsStringsFor(lang: SettingsResolvedLang): SettingsStrings {
             openReleasesBtn = "GitHub で開く",
             laterBtn = "後で"
         )
+
         SettingsResolvedLang.KO -> SettingsStrings(
             catPrivileged = "특권 모드",
             catApp = "앱",
@@ -876,6 +880,7 @@ private fun settingsStringsFor(lang: SettingsResolvedLang): SettingsStrings {
             openReleasesBtn = "GitHub에서 열기",
             laterBtn = "나중에"
         )
+
         SettingsResolvedLang.ZH_CN -> SettingsStrings(
             catPrivileged = "特权模式",
             catApp = "App",
@@ -1053,6 +1058,7 @@ data class FullAppSettings(
     val runAsInstalled: Boolean = true,
     val autoStart: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.FOLLOW_SYSTEM,
+    val languageMode: AppLanguageMode = AppLanguageMode.AUTO, // 👈 加上这一行（注意 import 对应的 AppLanguageMode）
     val systemProxyExcludes: List<String> = listOf("localhost", "127.0.0.1/8"),
     val tunBoost: Boolean = true,
     val proxyUsers: List<ProxyAuthUser> = emptyList(),
@@ -1138,133 +1144,7 @@ private fun SettingsCategory.localizedTitle(strings: SettingsStrings): String = 
     SettingsCategory.Help -> strings.catHelp
 }
 
-@Composable
-fun SettingsPage(
-    endpointConfig: RuntimeEndpointConfig = RuntimeEndpointConfig(),
-    onSaveEndpointConfig: ((RuntimeEndpointConfig) -> Unit)? = null,
-    fullSettings: FullAppSettings = FullAppSettings(),
-    onFullSettingsChange: ((FullAppSettings) -> Unit)? = null,
-    languageMode: AppLanguageMode = AppLanguageMode.AUTO,
-    onPrivilegedModeSwitch: ((targetMode: PrivilegeRunMode, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null,
-    onRunAsManageAction: ((install: Boolean, onDone: (success: Boolean, installed: Boolean) -> Unit) -> Unit)? = null,
-    onAutoStartChange: ((enabled: Boolean, onDone: (success: Boolean) -> Unit) -> Unit)? = null,
-    onThemeModeChange: ((mode: AppThemeMode) -> Unit)? = null,
-    onCreateBugReport: ((encrypt: Boolean, onDone: (success: Boolean, outputPathOrMsg: String) -> Unit) -> Unit)? = null,
-    onCheckUpdate: ((onResult: (hasUpdate: Boolean, latestVersion: String, releaseNotes: String) -> Unit) -> Unit)? = null,
-    onOpenDataDirectory: (() -> Unit)? = null,
-    appVersion: String = "v1.0.0",
-    githubRepoUrl: String = "https://github.com/MetaCubeX/mihomo"
-) {
-    val resolvedLang = remember(languageMode) { detectSettingsLang(languageMode) }
-    val strings = remember(resolvedLang) { settingsStringsFor(resolvedLang) }
 
-    var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategory.PrivilegedMode) }
-
-    var currentEndpoint by remember(endpointConfig) { mutableStateOf(endpointConfig) }
-    var currentSettings by remember(fullSettings) { mutableStateOf(fullSettings) }
-
-    val updateEndpoint: (RuntimeEndpointConfig) -> Unit = { updated ->
-        currentEndpoint = updated
-        onSaveEndpointConfig?.invoke(updated)
-    }
-
-    val updateSettings: (FullAppSettings) -> Unit = { updated ->
-        currentSettings = updated
-        onFullSettingsChange?.invoke(updated)
-    }
-
-    val privilegeSubtitle = when (currentSettings.privilegeMode) {
-        PrivilegeRunMode.BASIC -> strings.privilegeBasicLabel
-        PrivilegeRunMode.RUN_AS -> strings.privilegeRunAsLabel
-    }
-
-    val canvasBg = settingsColor(SettingsLightBg, SettingsDarkPalette.BgCanvas)
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(canvasBg)
-    ) {
-        val isWide = maxWidth >= 600.dp
-
-        if (isWide) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                SettingsSidebar(
-                    selectedCategory = selectedCategory,
-                    strings = strings,
-                    privilegeSubtitle = privilegeSubtitle,
-                    onSelectCategory = { selectedCategory = it },
-                    modifier = Modifier
-                        .width(172.dp)
-                        .fillMaxHeight()
-                )
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                ) {
-                    SettingsDetailContent(
-                        category = selectedCategory,
-                        strings = strings,
-                        endpoint = currentEndpoint,
-                        onUpdateEndpoint = updateEndpoint,
-                        settings = currentSettings,
-                        onUpdateSettings = updateSettings,
-                        onPrivilegedModeSwitch = onPrivilegedModeSwitch,
-                        onRunAsManageAction = onRunAsManageAction,
-                        onAutoStartChange = onAutoStartChange,
-                        onThemeModeChange = onThemeModeChange,
-                        onCreateBugReport = onCreateBugReport,
-                        onCheckUpdate = onCheckUpdate,
-                        onOpenDataDirectory = onOpenDataDirectory,
-                        appVersion = appVersion,
-                        githubRepoUrl = githubRepoUrl
-                    )
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SettingsSidebar(
-                    selectedCategory = selectedCategory,
-                    strings = strings,
-                    privilegeSubtitle = privilegeSubtitle,
-                    onSelectCategory = { selectedCategory = it },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Box(modifier = Modifier.weight(1f)) {
-                    SettingsDetailContent(
-                        category = selectedCategory,
-                        strings = strings,
-                        endpoint = currentEndpoint,
-                        onUpdateEndpoint = updateEndpoint,
-                        settings = currentSettings,
-                        onUpdateSettings = updateSettings,
-                        onPrivilegedModeSwitch = onPrivilegedModeSwitch,
-                        onRunAsManageAction = onRunAsManageAction,
-                        onAutoStartChange = onAutoStartChange,
-                        onThemeModeChange = onThemeModeChange,
-                        onCreateBugReport = onCreateBugReport,
-                        onCheckUpdate = onCheckUpdate,
-                        onOpenDataDirectory = onOpenDataDirectory,
-                        appVersion = appVersion,
-                        githubRepoUrl = githubRepoUrl
-                    )
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun SettingsSidebar(
@@ -1279,12 +1159,13 @@ private fun SettingsSidebar(
     val selectedText = settingsColor(Color(0xFF1E293B), Color.White)
     val unselectedText = settingsColor(SettingsLightPrimaryBlue, SettingsDarkPalette.TextPrimary)
     val selectedSubText = settingsColor(Color(0xFF334155), Color.White.copy(alpha = 0.85f))
-    val unselectedSubText = settingsColor(SettingsLightPrimaryBlue.copy(alpha = 0.85f), SettingsDarkPalette.TextSecondary)
+    val unselectedSubText =
+        settingsColor(SettingsLightPrimaryBlue.copy(alpha = 0.85f), SettingsDarkPalette.TextSecondary)
     val borderColor = settingsColor(SettingsLightPrimaryBlue.copy(alpha = 0.28f), SettingsDarkPalette.BorderMuted)
 
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         SettingsCategory.entries.forEach { category ->
             val isSelected = selectedCategory == category
@@ -1294,7 +1175,7 @@ private fun SettingsSidebar(
             if (isPrivileged) {
                 Surface(
                     onClick = { onSelectCategory(category) },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = if (isSelected) selectedBg else cardBg,
                     border = BorderStroke(
                         width = 1.dp,
@@ -1305,63 +1186,63 @@ private fun SettingsSidebar(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 35.dp), // 👈 第1个的高度主要看这里的 vertical
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(
                             imageVector = category.icon,
                             contentDescription = titleText,
                             tint = if (isSelected) selectedText else unselectedText,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(20.dp)
                         )
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = titleText,
+                                text = titleText, // 「特权模式」
                                 color = if (isSelected) selectedText else unselectedText,
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontSize = 12.sp,
+                                fontSize = 15.sp, // 👈 主标题字号
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = privilegeSubtitle,
+                                text = privilegeSubtitle, // 「在 RunAs 中运行。」
                                 color = if (isSelected) selectedSubText else unselectedSubText,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
+                                fontSize = 12.sp, // 👈 副标题字号
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(2.dp)) // 👈 它和下面「App」之间的额外间距
             } else {
                 Surface(
                     onClick = { onSelectCategory(category) },
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = if (isSelected) selectedBg else Color.Transparent,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            .padding(horizontal = 14.dp, vertical = 25.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(
                             imageVector = category.icon,
                             contentDescription = titleText,
                             tint = if (isSelected) selectedText else unselectedText,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = titleText,
                             color = if (isSelected) selectedText else unselectedText,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontSize = 12.sp,
+                            fontSize = 16.sp,
                             fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1395,8 +1276,8 @@ private fun SettingsDetailContent(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(end = 4.dp, bottom = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(end = 6.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         when (category) {
             SettingsCategory.PrivilegedMode -> {
@@ -1462,6 +1343,170 @@ private fun SettingsDetailContent(
 }
 
 @Composable
+fun SettingsPage(
+    endpointConfig: RuntimeEndpointConfig = RuntimeEndpointConfig(),
+    onSaveEndpointConfig: ((RuntimeEndpointConfig) -> Unit)? = null,
+    fullSettings: FullAppSettings = FullAppSettings(),
+    onFullSettingsChange: ((FullAppSettings) -> Unit)? = null,
+    languageMode: AppLanguageMode = AppLanguageMode.AUTO,
+    onPrivilegedModeSwitch: ((targetMode: PrivilegeRunMode, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null,
+    onRunAsManageAction: ((install: Boolean, onDone: (success: Boolean, installed: Boolean) -> Unit) -> Unit)? = null,
+    onAutoStartChange: ((enabled: Boolean, onDone: (success: Boolean) -> Unit) -> Unit)? = null,
+    onThemeModeChange: ((mode: AppThemeMode) -> Unit)? = null,
+    onCreateBugReport: ((encrypt: Boolean, onDone: (success: Boolean, outputPathOrMsg: String) -> Unit) -> Unit)? = null,
+    onCheckUpdate: ((onResult: (hasUpdate: Boolean, latestVersion: String, releaseNotes: String) -> Unit) -> Unit)? = null,
+    onOpenDataDirectory: (() -> Unit)? = null,
+    appVersion: String = "v1.0.0",
+    githubRepoUrl: String = "https://github.com/MetaCubeX/mihomo"
+) {
+    val resolvedLang = remember(languageMode) {
+        detectSettingsLang(languageMode)
+    }
+
+    val strings = remember(resolvedLang) {
+        settingsStringsFor(resolvedLang)
+    }
+
+    var selectedCategory by rememberSaveable {
+        mutableStateOf(SettingsCategory.PrivilegedMode)
+    }
+
+    var currentEndpoint by remember(endpointConfig) {
+        mutableStateOf(endpointConfig)
+    }
+
+    var currentSettings by remember(fullSettings) {
+        mutableStateOf(fullSettings)
+    }
+
+    val updateEndpoint: (RuntimeEndpointConfig) -> Unit = { updated ->
+        currentEndpoint = updated
+        onSaveEndpointConfig?.invoke(updated)
+    }
+
+    val updateSettings: (FullAppSettings) -> Unit = { updated ->
+        currentSettings = updated
+        onFullSettingsChange?.invoke(updated)
+    }
+
+    val privilegeSubtitle = when (currentSettings.privilegeMode) {
+        PrivilegeRunMode.BASIC -> strings.privilegeBasicLabel
+        PrivilegeRunMode.RUN_AS -> strings.privilegeRunAsLabel
+    }
+
+    val canvasBg = settingsColor(
+        SettingsLightBg,
+        SettingsDarkPalette.BgCanvas
+    )
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(canvasBg)
+    ) {
+        val isWide = maxWidth >= 600.dp
+
+        // 限制设置页面最大宽度，并在宽屏下居中
+        Box(
+            modifier = Modifier
+                .widthIn(max = 820.dp)
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .align(Alignment.TopCenter)
+        ) {
+            if (isWide) {
+                // 宽屏：左侧分类 + 右侧详情
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            horizontal = 16.dp,
+                            vertical = 14.dp
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    SettingsSidebar(
+                        selectedCategory = selectedCategory,
+                        strings = strings,
+                        privilegeSubtitle = privilegeSubtitle,
+                        onSelectCategory = {
+                            selectedCategory = it
+                        },
+                        modifier = Modifier
+                            .width(300.dp)
+                            .fillMaxHeight()
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        SettingsDetailContent(
+                            category = selectedCategory,
+                            strings = strings,
+                            endpoint = currentEndpoint,
+                            onUpdateEndpoint = updateEndpoint,
+                            settings = currentSettings,
+                            onUpdateSettings = updateSettings,
+                            onPrivilegedModeSwitch = onPrivilegedModeSwitch,
+                            onRunAsManageAction = onRunAsManageAction,
+                            onAutoStartChange = onAutoStartChange,
+                            onThemeModeChange = onThemeModeChange,
+                            onCreateBugReport = onCreateBugReport,
+                            onCheckUpdate = onCheckUpdate,
+                            onOpenDataDirectory = onOpenDataDirectory,
+                            appVersion = appVersion,
+                            githubRepoUrl = githubRepoUrl
+                        )
+                    }
+                }
+            } else {
+                // 窄屏：上下布局
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    SettingsSidebar(
+                        selectedCategory = selectedCategory,
+                        strings = strings,
+                        privilegeSubtitle = privilegeSubtitle,
+                        onSelectCategory = {
+                            selectedCategory = it
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Box(
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        SettingsDetailContent(
+                            category = selectedCategory,
+                            strings = strings,
+                            endpoint = currentEndpoint,
+                            onUpdateEndpoint = updateEndpoint,
+                            settings = currentSettings,
+                            onUpdateSettings = updateSettings,
+                            onPrivilegedModeSwitch = onPrivilegedModeSwitch,
+                            onRunAsManageAction = onRunAsManageAction,
+                            onAutoStartChange = onAutoStartChange,
+                            onThemeModeChange = onThemeModeChange,
+                            onCreateBugReport = onCreateBugReport,
+                            onCheckUpdate = onCheckUpdate,
+                            onOpenDataDirectory = onOpenDataDirectory,
+                            appVersion = appVersion,
+                            githubRepoUrl = githubRepoUrl
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PrivilegedSettingsView(
     strings: SettingsStrings,
     settings: FullAppSettings,
@@ -1492,7 +1537,7 @@ private fun PrivilegedSettingsView(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         PrivilegedModeCard(
             strings = strings,
             title = strings.basicCardTitle,
@@ -1578,11 +1623,12 @@ private fun PrivilegedSettingsView(
                             managing = true
                             onRunAsManageAction(targetInstall) { success, installed ->
                                 if (success) {
-                                    val nextMode = if (!installed && settings.privilegeMode == PrivilegeRunMode.RUN_AS) {
-                                        PrivilegeRunMode.BASIC
-                                    } else {
-                                        settings.privilegeMode
-                                    }
+                                    val nextMode =
+                                        if (!installed && settings.privilegeMode == PrivilegeRunMode.RUN_AS) {
+                                            PrivilegeRunMode.BASIC
+                                        } else {
+                                            settings.privilegeMode
+                                        }
                                     onUpdateSettings(
                                         settings.copy(
                                             runAsInstalled = installed,
@@ -1639,16 +1685,18 @@ private fun PrivilegedModeCard(
     val btnDisabledContent = settingsColor(Color(0xFF94A3B8), Color(0xFF6B7280))
 
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         color = cardBg,
         border = BorderStroke(1.dp, borderColor),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = 24.dp) // 👈 想右边留多少空白就改这个数字
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1659,7 +1707,7 @@ private fun PrivilegedModeCard(
                     text = title,
                     color = titleColor,
                     style = MaterialTheme.typography.titleMedium,
-                    fontSize = 14.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1675,9 +1723,9 @@ private fun PrivilegedModeCard(
                             text = strings.activeBadge,
                             color = badgeText,
                             style = MaterialTheme.typography.labelSmall,
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }
@@ -1687,22 +1735,22 @@ private fun PrivilegedModeCard(
                 text = subtitle,
                 color = subtitleColor,
                 style = MaterialTheme.typography.bodySmall,
-                fontSize = 11.sp
+                fontSize = 14.sp
             )
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 bullets.forEach { line ->
                     Text(
                         text = "- $line",
                         color = bulletColor,
                         style = MaterialTheme.typography.bodySmall,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp
                     )
                 }
             }
 
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(4.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1712,13 +1760,13 @@ private fun PrivilegedModeCard(
                 if (showManageButton && onManageClick != null) {
                     TextButton(
                         onClick = onManageClick,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = strings.manageBtn,
                             color = settingsColor(SettingsLightPrimaryBlue, SettingsDarkPalette.AccentLink),
                             style = MaterialTheme.typography.labelMedium,
-                            fontSize = 11.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -1729,20 +1777,20 @@ private fun PrivilegedModeCard(
                 Button(
                     onClick = onSwitchClick,
                     enabled = switchEnabled,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = btnContainer,
                         contentColor = Color.White,
                         disabledContainerColor = btnDisabledContainer,
                         disabledContentColor = btnDisabledContent
                     ),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    modifier = Modifier.height(28.dp)
+                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 6.dp),
+                    modifier = Modifier.height(36.dp)
                 ) {
                     Text(
                         text = strings.switchBtn,
                         style = MaterialTheme.typography.labelMedium,
-                        fontSize = 11.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
@@ -1777,7 +1825,7 @@ private fun AppSettingsView(
     val selectedMenuBg = settingsColor(SettingsLightAccentBlue, SettingsDarkPalette.ActiveBlue)
     val textPrimary = settingsColor(SettingsLightTitleText, SettingsDarkPalette.TextPrimary)
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         SettingsSectionGroup(title = strings.catApp) {
             SettingToggleItem(
                 title = strings.autoStartTitle,
@@ -1819,14 +1867,14 @@ private fun AppSettingsView(
                         val selected = settings.themeMode == mode
                         DropdownMenuItem(
                             modifier = Modifier
-                                .width(180.dp)
+                                .width(190.dp)
                                 .background(if (selected) selectedMenuBg else Color.Transparent),
                             text = {
                                 Text(
                                     text = label,
                                     color = if (selected) Color.White else textPrimary,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    fontSize = 12.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
                                 )
                             },
@@ -1859,7 +1907,7 @@ private fun InboundSettingsView(
     val displayExternalCtrl = endpoint.externalCtrlAddress?.takeIf { it.isNotBlank() }
         ?: "${endpoint.externalCtrlHost}:${endpoint.externalCtrlPort ?: 9090}"
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         SettingsSectionGroup(title = strings.sysProxySection) {
             SettingActionItem(
                 title = strings.listenAddrTitle,
@@ -2120,7 +2168,7 @@ private fun ProfilesSettingsView(
 ) {
     var showRetryDialog by remember { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         SettingsSectionGroup(title = strings.updaterSection) {
             SettingToggleItem(
                 title = strings.downloadWithProxyTitle,
@@ -2181,7 +2229,7 @@ private fun NetworkSettingsView(
 ) {
     var activeDialog by remember { mutableStateOf<NetworkDialogType?>(null) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         SettingsSectionGroup(title = strings.outboundSection) {
             SettingToggleItem(
                 title = strings.ipv6Title,
@@ -2491,7 +2539,7 @@ private fun HelpSettingsView(
     var updateLatestVersion by remember { mutableStateOf(appVersion) }
     var updateReleaseNotes by remember { mutableStateOf("") }
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         SettingsSectionGroup(title = strings.toolsSection) {
             SettingActionItem(
                 title = strings.bugReportTitle,
@@ -2600,7 +2648,7 @@ private fun HelpSettingsView(
                         Text(
                             text = strings.createBugReportBtn,
                             style = MaterialTheme.typography.labelMedium,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
@@ -2623,7 +2671,7 @@ private fun HelpSettingsView(
                             text = strings.createPlainBugReportBtn,
                             color = accentColor,
                             style = MaterialTheme.typography.labelMedium,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
@@ -2638,7 +2686,7 @@ private fun HelpSettingsView(
                                 text = bugReportResultMsg!!,
                                 color = textPrimary,
                                 style = MaterialTheme.typography.bodySmall,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 modifier = Modifier.padding(10.dp)
                             )
                         }
@@ -2757,19 +2805,19 @@ private fun SettingsSectionGroup(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
             text = title,
             color = sectionTitleColor,
             style = MaterialTheme.typography.labelMedium,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 2.dp)
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             content = content
         )
     }
@@ -2794,19 +2842,19 @@ private fun SettingActionItem(
             .alpha(if (enabled) 1f else 0.48f)
             .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = title,
                 color = titleColor,
                 style = MaterialTheme.typography.bodyMedium,
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -2815,15 +2863,15 @@ private fun SettingActionItem(
                 text = subtitle,
                 color = subtitleColor,
                 style = MaterialTheme.typography.bodySmall,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
         if (!trailingBadge.isNullOrBlank()) {
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
             Surface(
                 shape = RoundedCornerShape(6.dp),
                 color = badgeBg
@@ -2832,9 +2880,9 @@ private fun SettingActionItem(
                     text = trailingBadge,
                     color = badgeText,
                     style = MaterialTheme.typography.labelSmall,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                 )
             }
         }
@@ -2862,21 +2910,21 @@ private fun SettingToggleItem(
             .alpha(if (enabled) 1f else 0.48f)
             .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .padding(horizontal = 6.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(1.dp)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = title,
                 color = titleColor,
                 style = MaterialTheme.typography.bodyMedium,
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -2885,8 +2933,8 @@ private fun SettingToggleItem(
                 text = subtitle,
                 color = subtitleColor,
                 style = MaterialTheme.typography.bodySmall,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -2896,7 +2944,6 @@ private fun SettingToggleItem(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange,
-            modifier = Modifier.height(26.dp),
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = checkedTrack,
@@ -3028,12 +3075,18 @@ private fun StringListEditorDialog(
                     OutlinedTextField(
                         value = newEntry,
                         onValueChange = { newEntry = it },
-                        placeholder = { Text(itemPlaceholder, fontSize = 11.sp) },
+                        placeholder = { Text(itemPlaceholder, fontSize = 12.sp) },
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = settingsColor(Color.Transparent, SettingsDarkPalette.CardSurfaceAlt),
-                            unfocusedContainerColor = settingsColor(Color.Transparent, SettingsDarkPalette.CardSurfaceAlt),
+                            focusedContainerColor = settingsColor(
+                                Color.Transparent,
+                                SettingsDarkPalette.CardSurfaceAlt
+                            ),
+                            unfocusedContainerColor = settingsColor(
+                                Color.Transparent,
+                                SettingsDarkPalette.CardSurfaceAlt
+                            ),
                             focusedTextColor = textPrimary,
                             unfocusedTextColor = textPrimary,
                             focusedLabelColor = accentColor,
@@ -3070,7 +3123,7 @@ private fun StringListEditorDialog(
                                 text = strings.addBtn,
                                 color = accentColor,
                                 style = MaterialTheme.typography.labelMedium,
-                                fontSize = 11.sp
+                                fontSize = 12.sp
                             )
                         }
                     }
@@ -3093,7 +3146,7 @@ private fun StringListEditorDialog(
                                 text = item,
                                 color = textPrimary,
                                 style = MaterialTheme.typography.bodySmall,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(
@@ -3200,7 +3253,10 @@ private fun ProxyUsersEditorDialog(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = settingsColor(SettingsLightBg, SettingsDarkPalette.BgCanvas),
-                        border = BorderStroke(1.dp, settingsColor(SettingsLightSelectedContainer, SettingsDarkPalette.BorderMuted)),
+                        border = BorderStroke(
+                            1.dp,
+                            settingsColor(SettingsLightSelectedContainer, SettingsDarkPalette.BorderMuted)
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -3250,7 +3306,7 @@ private fun ProxyUsersEditorDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {

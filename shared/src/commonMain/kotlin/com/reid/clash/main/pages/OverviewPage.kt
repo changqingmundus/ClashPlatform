@@ -255,6 +255,7 @@ private fun stringsFor(lang: ResolvedUiLang): OverviewStrings {
             dialogChainPrefix = "鏈路：",
             dialogClose = "關閉"
         )
+
         ResolvedUiLang.EN -> OverviewStrings(
             appTitle = "Clash",
             statusRunning = "Running",
@@ -304,6 +305,7 @@ private fun stringsFor(lang: ResolvedUiLang): OverviewStrings {
             dialogChainPrefix = "Chain: ",
             dialogClose = "Close"
         )
+
         ResolvedUiLang.JA -> OverviewStrings(
             appTitle = "Clash",
             statusRunning = "稼働中",
@@ -353,6 +355,7 @@ private fun stringsFor(lang: ResolvedUiLang): OverviewStrings {
             dialogChainPrefix = "経路：",
             dialogClose = "閉じる"
         )
+
         ResolvedUiLang.KO -> OverviewStrings(
             appTitle = "Clash",
             statusRunning = "실행 중",
@@ -402,6 +405,7 @@ private fun stringsFor(lang: ResolvedUiLang): OverviewStrings {
             dialogChainPrefix = "경로: ",
             dialogClose = "닫기"
         )
+
         ResolvedUiLang.ZH_CN -> OverviewStrings(
             appTitle = "Clash",
             statusRunning = "运行中",
@@ -1064,19 +1068,32 @@ fun OverviewPage(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(overviewColor(Color(0xFFF8FAFC), DarkPaletteRef.BgCanvas))
+                .background(
+                    overviewColor(
+                        Color(0xFFF8FAFC),
+                        DarkPaletteRef.BgCanvas
+                    )
+                )
         ) {
-            val isTwoColumn = maxWidth >= 700.dp
+            val isTwoColumn = maxWidth >= 600.dp
 
             Column(
                 modifier = Modifier
                     .then(
-                        if (maxWidth > 840.dp) Modifier.width(820.dp)
-                        else Modifier.fillMaxWidth()
+                        if (maxWidth > 900.dp) {
+                            Modifier.width(820.dp)
+                        } else {
+                            Modifier.fillMaxWidth()
+                        }
                     )
                     .align(Alignment.TopCenter)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                    .padding(
+                        start = 10.dp,
+                        end = 28.dp,
+                        top = 12.dp,
+                        bottom = 12.dp
+                    ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (isTwoColumn) {
@@ -1206,7 +1223,10 @@ fun OverviewPage(
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = overviewColor(Color(0xFFD8E5FA), DarkPaletteRef.CardSurfaceAlt),
-                                        border = BorderStroke(1.dp, overviewColor(Color.Transparent, DarkPaletteRef.BorderMuted)),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            overviewColor(Color.Transparent, DarkPaletteRef.BorderMuted)
+                                        ),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -1221,7 +1241,10 @@ fun OverviewPage(
                                             if (ref.detail.isNotBlank()) {
                                                 StableText(
                                                     text = ref.detail,
-                                                    color = overviewColor(Color(0xFF26364A), DarkPaletteRef.TextSecondary),
+                                                    color = overviewColor(
+                                                        Color(0xFF26364A),
+                                                        DarkPaletteRef.TextSecondary
+                                                    ),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -1271,7 +1294,10 @@ fun OverviewPage(
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = overviewColor(Color(0xFFEEF1FA), DarkPaletteRef.CardSurfaceAlt),
-                                        border = BorderStroke(1.dp, overviewColor(Color.Transparent, DarkPaletteRef.BorderMuted)),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            overviewColor(Color.Transparent, DarkPaletteRef.BorderMuted)
+                                        ),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -1532,17 +1558,24 @@ private fun RightOverviewColumn(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 模式切換條：暗黑模式下底色為深藍，選中項為淺藍底配深藍字
+
+        // 模式切换栏
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = overviewColor(Color(0xFFD8E5FA), DarkPaletteRef.BlueCardSurface),
-            modifier = Modifier.fillMaxWidth()
+            color = overviewColor(
+                Color(0xFFD8E5FA),
+                DarkPaletteRef.BlueCardSurface
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(88.dp)
         ) {
             Row(
                 modifier = Modifier
-                    .padding(6.dp)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 modePairs.forEach { (modeKey, modeLabel) ->
                     val active = selectedMode == modeKey
@@ -1551,7 +1584,10 @@ private fun RightOverviewColumn(
                         onClick = { onSelectMode(modeKey) },
                         shape = RoundedCornerShape(10.dp),
                         color = if (active) {
-                            overviewColor(Color(0xFF28558D), DarkPaletteRef.PillButtonBg)
+                            overviewColor(
+                                Color(0xFF28558D),
+                                DarkPaletteRef.PillButtonBg
+                            )
                         } else {
                             Color.Transparent
                         },
@@ -1559,15 +1595,26 @@ private fun RightOverviewColumn(
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(vertical = 10.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .padding(horizontal = 2.dp)
                         ) {
                             StableText(
                                 text = modeLabel,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 16.sp
+                                ),
                                 color = if (active) {
-                                    overviewColor(Color.White, DarkPaletteRef.PillButtonText)
+                                    overviewColor(
+                                        Color.White,
+                                        DarkPaletteRef.PillButtonText
+                                    )
                                 } else {
-                                    overviewColor(Color(0xFF26364A), Color.White)
+                                    overviewColor(
+                                        Color(0xFF26364A),
+                                        Color.White
+                                    )
                                 },
                                 fontWeight = if (active) {
                                     FontWeight.SemiBold
@@ -1589,7 +1636,10 @@ private fun RightOverviewColumn(
             onCheckedChange = onSystemProxyChange,
             enabled = !proxyLoading,
             detailPairs = if (systemProxy) {
-                listOf(strings.labelListenAt to (systemProxyListenAddress ?: cardsRuntimeInfo.systemProxyListen))
+                listOf(
+                    strings.labelListenAt to
+                            (systemProxyListenAddress ?: cardsRuntimeInfo.systemProxyListen)
+                )
             } else {
                 emptyList()
             }
@@ -1644,8 +1694,9 @@ private fun RightOverviewColumn(
             }
         )
 
-        val resolvedWebUiTarget = cardsRuntimeInfo.externalWebUiUrl?.takeIf { it.isNotBlank() }
-            ?: "http://${cardsRuntimeInfo.externalCtrlListen}/ui"
+        val resolvedWebUiTarget =
+            cardsRuntimeInfo.externalWebUiUrl?.takeIf { it.isNotBlank() }
+                ?: "http://${cardsRuntimeInfo.externalCtrlListen}/ui"
 
         OverviewSwitchCard(
             title = strings.switchExternalCtrl,
@@ -1945,7 +1996,7 @@ private fun OverviewSwitchCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 30.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(

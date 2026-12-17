@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.reid.clash.main.pages.ActiveConnectionInfo
+import com.reid.clash.main.pages.AppLanguageMode
 import com.reid.clash.main.pages.AppThemeMode
 import com.reid.clash.main.pages.ExternalReferenceInfo
 import com.reid.clash.main.pages.FullAppSettings
@@ -58,12 +59,83 @@ import com.reid.clash.main.pages.ProxiesPage
 import com.reid.clash.main.pages.RealtimeTrafficSpeeds
 import com.reid.clash.main.pages.RuntimeEndpointConfig
 import com.reid.clash.main.pages.SettingsPage
+import java.util.Locale
 
-private enum class MainDestination(val title: String, val icon: ImageVector) {
-    Overview("概览", Icons.Outlined.InsertChart),
-    Profiles("配置", Icons.Outlined.TableChart),
-    Proxy("代理", Icons.Outlined.DataUsage),
-    Settings("设置", Icons.Outlined.Settings)
+private fun resolveEffectiveLanguageMode(
+    fullSettings: FullAppSettings,
+    systemLocale: Locale = Locale.getDefault()
+): AppLanguageMode {
+    val mode = fullSettings.languageMode
+    if (mode != AppLanguageMode.AUTO) {
+        return mode
+    }
+
+    val lang = systemLocale.language.lowercase(Locale.ROOT)
+    val region = systemLocale.country.uppercase(Locale.ROOT)
+    val script = systemLocale.script.uppercase(Locale.ROOT)
+
+    return when (lang) {
+        "zh" -> {
+            if (script == "HANT" || region in setOf("TW", "HK", "MO")) {
+                AppLanguageMode.ZH_TW
+            } else {
+                AppLanguageMode.ZH_CN
+            }
+        }
+        "en" -> AppLanguageMode.EN
+        "ja" -> AppLanguageMode.JA
+        "ko" -> AppLanguageMode.KO
+        else -> AppLanguageMode.ZH_CN
+    }
+}
+
+private enum class MainDestination(
+    val titles: Map<AppLanguageMode, String>,
+    val icon: ImageVector
+) {
+    Overview(
+        titles = mapOf(
+            AppLanguageMode.ZH_CN to "概览",
+            AppLanguageMode.ZH_TW to "總覽",
+            AppLanguageMode.EN to "Overview",
+            AppLanguageMode.JA to "概要",
+            AppLanguageMode.KO to "개요"
+        ),
+        icon = Icons.Outlined.InsertChart
+    ),
+    Profiles(
+        titles = mapOf(
+            AppLanguageMode.ZH_CN to "配置",
+            AppLanguageMode.ZH_TW to "設定檔",
+            AppLanguageMode.EN to "Profiles",
+            AppLanguageMode.JA to "プロファイル",
+            AppLanguageMode.KO to "프로필"
+        ),
+        icon = Icons.Outlined.TableChart
+    ),
+    Proxy(
+        titles = mapOf(
+            AppLanguageMode.ZH_CN to "代理",
+            AppLanguageMode.ZH_TW to "代理",
+            AppLanguageMode.EN to "Proxy",
+            AppLanguageMode.JA to "プロキシ",
+            AppLanguageMode.KO to "프록시"
+        ),
+        icon = Icons.Outlined.DataUsage
+    ),
+    Settings(
+        titles = mapOf(
+            AppLanguageMode.ZH_CN to "设置",
+            AppLanguageMode.ZH_TW to "設定",
+            AppLanguageMode.EN to "Settings",
+            AppLanguageMode.JA to "設定",
+            AppLanguageMode.KO to "설정"
+        ),
+        icon = Icons.Outlined.Settings
+    );
+
+    fun title(mode: AppLanguageMode): String =
+        titles[mode] ?: titles[AppLanguageMode.ZH_CN] ?: titles.values.first()
 }
 
 private val ClashLightColorScheme =
@@ -148,6 +220,9 @@ fun MainPage(
         AppThemeMode.DARK -> true
     }
 
+    val effectiveLanguageMode = remember(fullSettings.languageMode) {
+        resolveEffectiveLanguageMode(fullSettings)
+    }
     val navContainerColor = if (isDarkTheme) Color(0xFF162032) else Color(0xFFF3F6FA)
 
     // 状态保存器：切换页面不丢失状态
@@ -166,13 +241,14 @@ fun MainPage(
                     ) {
                         Spacer(Modifier.weight(1f))
                         destinations.forEachIndexed { index, item ->
+                            val labelText = item.title(effectiveLanguageMode)
                             NavigationRailItem(
                                 selected = selectedDestination == index,
                                 onClick = { selectedDestination = index },
                                 icon = {
-                                    Icon(imageVector = item.icon, contentDescription = item.title)
+                                    Icon(imageVector = item.icon, contentDescription = labelText)
                                 },
-                                label = { Text(item.title) },
+                                label = { Text(labelText) },
                                 alwaysShowLabel = true,
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -191,6 +267,7 @@ fun MainPage(
                             saveableStateHolder = saveableStateHolder,
                             selectedIndex = selectedDestination,
                             isWideLayout = true,
+                            languageMode = effectiveLanguageMode,
                             onSystemProxyToggle = onSystemProxyToggle,
                             onModeChange = onModeChange,
                             onTunToggle = onTunToggle,
@@ -230,6 +307,7 @@ fun MainPage(
                             saveableStateHolder = saveableStateHolder,
                             selectedIndex = selectedDestination,
                             isWideLayout = false,
+                            languageMode = effectiveLanguageMode,
                             onSystemProxyToggle = onSystemProxyToggle,
                             onModeChange = onModeChange,
                             onTunToggle = onTunToggle,
@@ -267,13 +345,14 @@ fun MainPage(
                         tonalElevation = NavigationBarDefaults.Elevation
                     ) {
                         destinations.forEachIndexed { index, item ->
+                            val labelText = item.title(effectiveLanguageMode)
                             NavigationBarItem(
                                 selected = selectedDestination == index,
                                 onClick = { selectedDestination = index },
                                 icon = {
-                                    Icon(imageVector = item.icon, contentDescription = item.title)
+                                    Icon(imageVector = item.icon, contentDescription = labelText)
                                 },
-                                label = { Text(item.title) },
+                                label = { Text(labelText) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                     selectedTextColor = MaterialTheme.colorScheme.onSurface,
@@ -293,6 +372,7 @@ private fun MainPageContent(
     saveableStateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
     selectedIndex: Int,
     isWideLayout: Boolean,
+    languageMode: AppLanguageMode,
     onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?, listenAddress: String?) -> Unit) -> Unit)?,
     onModeChange: ((mode: String, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,
     onTunToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,

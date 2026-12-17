@@ -193,6 +193,7 @@ private fun profilesStringsFor(lang: ProfileResolvedLang): ProfilesStrings {
             emptyContentError = "下載的設定內容為空",
             importFailedError = "匯入失敗"
         )
+
         ProfileResolvedLang.EN -> ProfilesStrings(
             newProfile = "New Profile",
             moreAction = "More",
@@ -232,6 +233,7 @@ private fun profilesStringsFor(lang: ProfileResolvedLang): ProfilesStrings {
             emptyContentError = "Downloaded configuration is empty",
             importFailedError = "Import failed"
         )
+
         ProfileResolvedLang.JA -> ProfilesStrings(
             newProfile = "新規プロファイル",
             moreAction = "その他",
@@ -271,6 +273,7 @@ private fun profilesStringsFor(lang: ProfileResolvedLang): ProfilesStrings {
             emptyContentError = "ダウンロードした設定内容が空です",
             importFailedError = "インポートに失敗しました"
         )
+
         ProfileResolvedLang.KO -> ProfilesStrings(
             newProfile = "새 프로필",
             moreAction = "더보기",
@@ -310,6 +313,7 @@ private fun profilesStringsFor(lang: ProfileResolvedLang): ProfilesStrings {
             emptyContentError = "다운로드한 설정 내용이 비어 있습니다",
             importFailedError = "가져오기 실패"
         )
+
         ProfileResolvedLang.ZH_CN -> ProfilesStrings(
             newProfile = "新配置",
             moreAction = "更多",
@@ -453,6 +457,7 @@ fun parseProxyGroupsFromYamlFile(yamlFile: File = File(resolveCoreCfgDir(), "con
                     }
                 }
             }
+
             "proxy-groups" -> {
                 val indent = rawLine.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
                 if (trimmed.startsWith("-") && indent <= 4) {
@@ -615,7 +620,11 @@ fun ProfilesPage(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 220.dp),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .widthIn(max = 820.dp)
+                    .fillMaxWidth()
+                    .fillMaxSize()
+                    .align(Alignment.TopCenter),
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -885,7 +894,10 @@ fun ProfilesPage(
                         shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp),
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = profilesColor(Color(0xFFDFE4EE), ProfilesDarkPalette.InputSurface),
-                            unfocusedContainerColor = profilesColor(Color(0xFFDFE4EE), ProfilesDarkPalette.InputSurface),
+                            unfocusedContainerColor = profilesColor(
+                                Color(0xFFDFE4EE),
+                                ProfilesDarkPalette.InputSurface
+                            ),
                             focusedTextColor = editTextPrimary,
                             unfocusedTextColor = editTextPrimary,
                             focusedLabelColor = editAccent,
@@ -968,7 +980,8 @@ fun ProfilesPage(
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = replacementFile?.let { strings.selectedFilePrefix(it.name) } ?: strings.uploadConfigFileDesc,
+                                    text = replacementFile?.let { strings.selectedFilePrefix(it.name) }
+                                        ?: strings.uploadConfigFileDesc,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (replacementFile != null) editAccent else editTextSecondary,
                                     maxLines = 1,
@@ -1089,8 +1102,14 @@ fun ProfilesPage(
                             color = yamlTextColor
                         ),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
-                            unfocusedContainerColor = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
+                            focusedContainerColor = profilesColor(
+                                Color.Transparent,
+                                ProfilesDarkPalette.CardSurfaceAlt
+                            ),
+                            unfocusedContainerColor = profilesColor(
+                                Color.Transparent,
+                                ProfilesDarkPalette.CardSurfaceAlt
+                            ),
                             focusedBorderColor = yamlAccent,
                             unfocusedBorderColor = yamlBorderColor,
                             cursorColor = yamlAccent
@@ -1120,7 +1139,10 @@ fun ProfilesPage(
                             },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = profilesColor(MaterialTheme.colorScheme.primary, ProfilesDarkPalette.ActiveBlue),
+                                containerColor = profilesColor(
+                                    MaterialTheme.colorScheme.primary,
+                                    ProfilesDarkPalette.ActiveBlue
+                                ),
                                 contentColor = Color.White
                             )
                         ) {
@@ -1172,7 +1194,10 @@ private fun ProfileCard(
                 } else {
                     Modifier.border(
                         width = 1.dp,
-                        color = profilesColor(MaterialTheme.colorScheme.outlineVariant, ProfilesDarkPalette.BorderMuted),
+                        color = profilesColor(
+                            MaterialTheme.colorScheme.outlineVariant,
+                            ProfilesDarkPalette.BorderMuted
+                        ),
                         shape = shape
                     )
                 }
@@ -1314,7 +1339,8 @@ private fun CreateProfileDialog(
 
     val dialogAccent = profilesColor(MaterialTheme.colorScheme.primary, ProfilesDarkPalette.AccentLink)
     val dialogTextPrimary = profilesColor(Color(0xFF0E2647), ProfilesDarkPalette.TextPrimary)
-    val dialogTextSecondary = profilesColor(MaterialTheme.colorScheme.onSurfaceVariant, ProfilesDarkPalette.TextSecondary)
+    val dialogTextSecondary =
+        profilesColor(MaterialTheme.colorScheme.onSurfaceVariant, ProfilesDarkPalette.TextSecondary)
     val dialogBorder = profilesColor(MaterialTheme.colorScheme.outlineVariant, ProfilesDarkPalette.BorderMuted)
 
     Dialog(onDismissRequest = { if (!isLoading) onDismiss() }) {
@@ -1436,8 +1462,14 @@ private fun CreateProfileDialog(
                         placeholder = { Text(strings.profileNamePlaceholder) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
-                            unfocusedContainerColor = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
+                            focusedContainerColor = profilesColor(
+                                Color.Transparent,
+                                ProfilesDarkPalette.CardSurfaceAlt
+                            ),
+                            unfocusedContainerColor = profilesColor(
+                                Color.Transparent,
+                                ProfilesDarkPalette.CardSurfaceAlt
+                            ),
                             focusedTextColor = dialogTextPrimary,
                             unfocusedTextColor = dialogTextPrimary,
                             focusedLabelColor = dialogAccent,
@@ -1460,8 +1492,14 @@ private fun CreateProfileDialog(
                         placeholder = { Text(strings.profileUrlPlaceholder) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
-                            unfocusedContainerColor = profilesColor(Color.Transparent, ProfilesDarkPalette.CardSurfaceAlt),
+                            focusedContainerColor = profilesColor(
+                                Color.Transparent,
+                                ProfilesDarkPalette.CardSurfaceAlt
+                            ),
+                            unfocusedContainerColor = profilesColor(
+                                Color.Transparent,
+                                ProfilesDarkPalette.CardSurfaceAlt
+                            ),
                             focusedTextColor = dialogTextPrimary,
                             unfocusedTextColor = dialogTextPrimary,
                             focusedLabelColor = dialogAccent,
