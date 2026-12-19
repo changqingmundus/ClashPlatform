@@ -73,6 +73,9 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.getDrawableResourceBytes
@@ -1141,9 +1144,9 @@ fun OverviewPage(
                     .align(Alignment.TopCenter)
                     .verticalScroll(rememberScrollState())
                     .padding(
-                        start = 10.dp,
-                        end = 28.dp,
-                        top = 12.dp,
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 12.dp,
                         bottom = 12.dp
                     ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)

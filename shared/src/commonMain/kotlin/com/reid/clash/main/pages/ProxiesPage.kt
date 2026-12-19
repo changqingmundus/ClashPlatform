@@ -13,18 +13,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,6 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.reid.clash.platform.PlatformLanguage
 import com.reid.clash.platform.ProfileFileManager
 import kotlinx.coroutines.CoroutineScope
@@ -274,6 +281,9 @@ fun ProxiesPage(
     val coroutineScope = rememberCoroutineScope()
     val density = LocalDensity.current
 
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusBarTopPx = with(density) { statusBarTop.toPx() }
+
     val isGlobalMode = remember(activeMode) {
         activeMode.equals("GLOBAL", ignoreCase = true) ||
             activeMode.contains("全局") ||
@@ -300,6 +310,8 @@ fun ProxiesPage(
     var selectedMap by rememberSaveable { mutableStateOf(emptyMap<String, String>()) }
     var expandedMap by rememberSaveable { mutableStateOf(emptyMap<String, Boolean>()) }
     var delaysMap by rememberSaveable { mutableStateOf(emptyMap<String, Long?>()) }
+    var hiddenGroups by rememberSaveable { mutableStateOf(emptySet<String>()) }
+    var showGroupDrawer by rememberSaveable { mutableStateOf(false) }
 
     val testingGroupSet = remember { mutableStateListOf<String>() }
     val testingNodeSet = remember { mutableStateListOf<String>() }
@@ -415,7 +427,11 @@ fun ProxiesPage(
         refreshFromCore(showLoading = groups.isEmpty())
     }
 
-    val showEmptyGroupBadge = !isLoading && groups.isEmpty()
+    val visibleGroups by remember(groups, hiddenGroups) {
+        derivedStateOf { groups.filter { it.name !in hiddenGroups } }
+    }
+
+    val showEmptyGroupBadge = !isLoading && visibleGroups.isEmpty()
     val scrollState = rememberScrollState()
 
     var isDraggingScrollbar by remember { mutableStateOf(false) }
@@ -426,13 +442,12 @@ fun ProxiesPage(
     val groupNodeWindowBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
     var containerTopY by remember { mutableStateOf(0f) }
 
-    // 僅在跨越整數列數時才更新 columns，避免拖動每一幀都重排卡片
     var columns by remember { mutableIntStateOf(1) }
 
     val currentStickyGroup by remember {
         derivedStateOf {
-            val threshold = containerTopY + 52f
-            groups
+            val threshold = containerTopY + statusBarTopPx + 52f
+            visibleGroups
                 .filter { group -> expandedMap[group.name] == true }
                 .filter { group ->
                     val headerY = groupHeaderWindowPositions[group.name]
@@ -441,7 +456,7 @@ fun ProxiesPage(
                     headerY != null &&
                         headerBounds != null &&
                         nodeBounds != null &&
-                        headerBounds.second <= containerTopY + 12f &&
+                        headerBounds.second <= containerTopY + statusBarTopPx + 12f &&
                         nodeBounds.second > threshold
                 }
                 .maxByOrNull { group -> groupHeaderWindowPositions[group.name] ?: Float.NEGATIVE_INFINITY }
@@ -467,7 +482,8 @@ fun ProxiesPage(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight(),
+                    .fillMaxHeight()
+                    .padding(top = statusBarTop),
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
@@ -507,13 +523,18 @@ fun ProxiesPage(
                         .align(Alignment.TopCenter)
                 ) {
                     val spacing = 8.dp
-                    val minCardWidth = 180.dp
+                    val minCardWidth = 136.dp
 
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(scrollState)
-                            .padding(start = 18.dp, end = 12.dp, top = 52.dp, bottom = 20.dp)
+                            .padding(
+                                start = 14.dp,
+                                end = 8.dp,
+                                top = statusBarTop + 12.dp,
+                                bottom = 20.dp
+                            )
                             .onSizeChanged { size ->
                                 val wDp = with(density) { size.width.toDp() }
                                 val nextCols = computeColumns(
@@ -528,7 +549,7 @@ fun ProxiesPage(
                             },
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        groups.forEach { group ->
+                        visibleGroups.forEach { group ->
                             val currentSelected = selectedMap[group.name] ?: group.selectedNode
                             val isExpanded = expandedMap[group.name] ?: true
                             val isTesting = testingGroupSet.contains(group.name)
@@ -656,7 +677,7 @@ fun ProxiesPage(
                                                         Box(
                                                             modifier = Modifier
                                                                 .fillMaxSize()
-                                                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                                                .padding(horizontal = 12.dp, vertical = 10.dp)
                                                         ) {
                                                             Column(
                                                                 modifier = Modifier.align(Alignment.TopStart)
@@ -736,7 +757,6 @@ fun ProxiesPage(
                                                     }
                                                 }
 
-                                                // 最後一行不足 columns 時補齊佔位，讓卡片維持與整行一致的寬度
                                                 val missing = columns - rowNodes.size
                                                 if (missing > 0) {
                                                     repeat(missing) {
@@ -751,29 +771,16 @@ fun ProxiesPage(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 12.dp, end = 28.dp),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilterLinesIcon(
-                            tint = refreshIconTint,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clickable {
-                                    coroutineScope.launch { refreshFromCore(showLoading = true) }
-                                }
-                        )
-                    }
-
-                    val stickyGroup = groups.find { it.name == currentStickyGroup }
+                    val stickyGroup = visibleGroups.find { it.name == currentStickyGroup }
                     if (stickyGroup != null) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 18.dp, end = 12.dp, top = 12.dp)
+                                .padding(
+                                    start = 14.dp,
+                                    end = 8.dp,
+                                    top = statusBarTop + 12.dp
+                                )
                         ) {
                             Box(
                                 modifier = Modifier
@@ -826,57 +833,210 @@ fun ProxiesPage(
         val thumbDefault = proxiesColor(Color(0xFFBFD2FF), ProxiesDarkPalette.ScrollThumbDark)
         val thumbActive = proxiesColor(Color(0xFF1E56C6), ProxiesDarkPalette.AccentLink)
 
-        Canvas(
+        // 右侧固定栏：顶部常驻唯一三条线按钮，下方为滚动条
+        Column(
             modifier = Modifier
-                .width(24.dp)
+                .width(36.dp)
                 .fillMaxHeight()
-                .padding(top = 38.dp, bottom = 14.dp, start = 4.dp, end = 8.dp)
-                .onSizeChanged { scrollbarHeightPx = it.height.coerceAtLeast(1) }
-                .draggable(
-                    orientation = Orientation.Vertical,
-                    state = rememberDraggableState { dragAmount ->
-                        val maxScroll = scrollState.maxValue
-                        if (maxScroll > 0 && scrollbarHeightPx > 0) {
-                            coroutineScope.launch {
-                                val next = (
-                                    scrollState.value +
-                                        dragAmount * maxScroll / scrollbarHeightPx
-                                    ).toInt().coerceIn(0, maxScroll)
-                                scrollState.scrollTo(next)
+                .padding(top = statusBarTop + 12.dp, bottom = 14.dp, end = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable { showGroupDrawer = !showGroupDrawer }
+                ) {
+                    FilterLinesIcon(
+                        tint = refreshIconTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                if (showGroupDrawer) {
+                    Popup(
+                        alignment = Alignment.TopEnd,
+                        onDismissRequest = { showGroupDrawer = false },
+                        properties = PopupProperties(focusable = true)
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .padding(top = 34.dp, end = 4.dp)
+                                .widthIn(min = 230.dp, max = 300.dp)
+                                .heightIn(max = 420.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = proxiesColor(Color.White, ProxiesDarkPalette.CardSurface),
+                            border = BorderStroke(
+                                1.dp,
+                                proxiesColor(Color(0xFFD6E3FF), ProxiesDarkPalette.BorderMuted)
+                            ),
+                            shadowElevation = 8.dp
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(vertical = 6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            showGroupDrawer = false
+                                            coroutineScope.launch {
+                                                refreshFromCore(showLoading = true)
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = strings.refreshAction,
+                                        color = refreshIconTint,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+
+                                HorizontalDivider(
+                                    color = proxiesColor(
+                                        Color(0xFFE2E8F0),
+                                        ProxiesDarkPalette.BorderMuted
+                                    )
+                                )
+
+                                groups.forEach { group ->
+                                    val isHidden = group.name in hiddenGroups
+                                    val isExpanded = expandedMap[group.name] ?: true
+                                    val activeRowBg = proxiesColor(
+                                        Color(0xFF56606D),
+                                        ProxiesDarkPalette.HeaderSurfaceDark
+                                    )
+                                    val rowTextColor = if (!isHidden && isExpanded) {
+                                        Color.White
+                                    } else {
+                                        nodePrimaryText
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(
+                                                if (!isHidden && isExpanded) activeRowBg else Color.Transparent
+                                            )
+                                            .clickable {
+                                                if (isHidden) {
+                                                    hiddenGroups = hiddenGroups - group.name
+                                                    expandedMap = expandedMap.toMutableMap().apply {
+                                                        this[group.name] = true
+                                                    }
+                                                } else {
+                                                    expandedMap = expandedMap.toMutableMap().apply {
+                                                        this[group.name] = !isExpanded
+                                                    }
+                                                }
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = group.name,
+                                            color = rowTextColor,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+
+                                        Spacer(Modifier.width(12.dp))
+
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    hiddenGroups = if (isHidden) {
+                                                        hiddenGroups - group.name
+                                                    } else {
+                                                        hiddenGroups + group.name
+                                                    }
+                                                }
+                                        ) {
+                                            EyeIcon(
+                                                tint = if (!isHidden && isExpanded) {
+                                                    Color.White
+                                                } else {
+                                                    nodeSecondaryText
+                                                },
+                                                isOff = isHidden,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
-                    },
-                    onDragStarted = { isDraggingScrollbar = true },
-                    onDragStopped = { isDraggingScrollbar = false }
-                )
-        ) {
-            val trackColor = if (isDraggingScrollbar) trackActive else trackDefault
-            val thumbColor = if (isDraggingScrollbar) thumbActive else thumbDefault
+                    }
+                }
+            }
 
-            drawRoundRect(
-                color = trackColor,
-                cornerRadius = CornerRadius(size.width / 2f)
-            )
+            Spacer(Modifier.height(8.dp))
 
-            if (scrollState.maxValue > 0) {
-                val viewport = scrollState.viewportSize.toFloat().coerceAtLeast(1f)
-                val content = viewport + scrollState.maxValue
-                val thumbHeight = (size.height * viewport / content)
-                    .coerceAtLeast(32.dp.toPx())
-                    .coerceAtMost(size.height)
-                val travel = (size.height - thumbHeight).coerceAtLeast(0f)
-                val progress = scrollState.value.toFloat() / scrollState.maxValue.toFloat()
+            Canvas(
+                modifier = Modifier
+                    .width(12.dp)
+                    .weight(1f)
+                    .onSizeChanged { scrollbarHeightPx = it.height.coerceAtLeast(1) }
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = rememberDraggableState { dragAmount ->
+                            val maxScroll = scrollState.maxValue
+                            if (maxScroll > 0 && scrollbarHeightPx > 0) {
+                                coroutineScope.launch {
+                                    val next = (
+                                        scrollState.value +
+                                            dragAmount * maxScroll / scrollbarHeightPx
+                                        ).toInt().coerceIn(0, maxScroll)
+                                    scrollState.scrollTo(next)
+                                }
+                            }
+                        },
+                        onDragStarted = { isDraggingScrollbar = true },
+                        onDragStopped = { isDraggingScrollbar = false }
+                    )
+            ) {
+                val trackColor = if (isDraggingScrollbar) trackActive else trackDefault
+                val thumbColor = if (isDraggingScrollbar) thumbActive else thumbDefault
+
                 drawRoundRect(
-                    color = thumbColor,
-                    topLeft = Offset(0f, travel * progress),
-                    size = Size(size.width, thumbHeight),
+                    color = trackColor,
                     cornerRadius = CornerRadius(size.width / 2f)
                 )
-            } else {
-                drawRoundRect(
-                    color = thumbColor,
-                    cornerRadius = CornerRadius(size.width / 2f)
-                )
+
+                if (scrollState.maxValue > 0) {
+                    val viewport = scrollState.viewportSize.toFloat().coerceAtLeast(1f)
+                    val content = viewport + scrollState.maxValue
+                    val thumbHeight = (size.height * viewport / content)
+                        .coerceAtLeast(32.dp.toPx())
+                        .coerceAtMost(size.height)
+                    val travel = (size.height - thumbHeight).coerceAtLeast(0f)
+                    val progress = scrollState.value.toFloat() / scrollState.maxValue.toFloat()
+                    drawRoundRect(
+                        color = thumbColor,
+                        topLeft = Offset(0f, travel * progress),
+                        size = Size(size.width, thumbHeight),
+                        cornerRadius = CornerRadius(size.width / 2f)
+                    )
+                } else {
+                    drawRoundRect(
+                        color = thumbColor,
+                        cornerRadius = CornerRadius(size.width / 2f)
+                    )
+                }
             }
         }
     }

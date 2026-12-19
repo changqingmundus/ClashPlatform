@@ -3,6 +3,7 @@ package com.reid.clash.main.pages
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -11,6 +12,8 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,13 +21,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DashboardCustomize
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -50,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,13 +68,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import com.reid.clash.platform.PlatformBackHandler
 import com.reid.clash.platform.PlatformLanguage
-import com.reid.clash.main.pages.ProxyResolvedLang
 
 private val SettingsLightBg = Color(0xFFF8FAFC)
 private val SettingsLightPrimaryBlue = Color(0xFF28558D)
@@ -1067,7 +1085,7 @@ data class FullAppSettings(
     val runAsInstalled: Boolean = true,
     val autoStart: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.FOLLOW_SYSTEM,
-    val languageMode: AppLanguageMode = AppLanguageMode.AUTO, // 👈 加上这一行（注意 import 对应的 AppLanguageMode）
+    val languageMode: AppLanguageMode = AppLanguageMode.AUTO,
     val systemProxyExcludes: List<String> = listOf("localhost", "127.0.0.1/8"),
     val tunBoost: Boolean = true,
     val proxyUsers: List<ProxyAuthUser> = emptyList(),
@@ -1151,13 +1169,12 @@ private fun SettingsCategory.localizedTitle(strings: SettingsStrings): String = 
     SettingsCategory.Help -> strings.catHelp
 }
 
-
-
 @Composable
 private fun SettingsSidebar(
     selectedCategory: SettingsCategory,
     strings: SettingsStrings,
     privilegeSubtitle: String,
+    topPadding: Dp,
     onSelectCategory: (SettingsCategory) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1171,7 +1188,9 @@ private fun SettingsSidebar(
     val borderColor = settingsColor(SettingsLightPrimaryBlue.copy(alpha = 0.28f), SettingsDarkPalette.BorderMuted)
 
     Column(
-        modifier = modifier.verticalScroll(rememberScrollState()),
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(top = topPadding, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         SettingsCategory.entries.forEach { category ->
@@ -1193,7 +1212,7 @@ private fun SettingsSidebar(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 35.dp), // 👈 第1个的高度主要看这里的 vertical
+                            .padding(horizontal = 14.dp, vertical = 35.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -1205,26 +1224,26 @@ private fun SettingsSidebar(
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = titleText, // 「特权模式」
+                                text = titleText,
                                 color = if (isSelected) selectedText else unselectedText,
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontSize = 15.sp, // 👈 主标题字号
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = privilegeSubtitle, // 「在 RunAs 中运行。」
+                                text = privilegeSubtitle,
                                 color = if (isSelected) selectedSubText else unselectedSubText,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontSize = 12.sp, // 👈 副标题字号
+                                fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
-                Spacer(Modifier.height(2.dp)) // 👈 它和下面「App」之间的额外间距
+                Spacer(Modifier.height(2.dp))
             } else {
                 Surface(
                     onClick = { onSelectCategory(category) },
@@ -1265,6 +1284,7 @@ private fun SettingsSidebar(
 private fun SettingsDetailContent(
     category: SettingsCategory,
     strings: SettingsStrings,
+    topPadding: Dp,
     endpoint: RuntimeEndpointConfig,
     onUpdateEndpoint: (RuntimeEndpointConfig) -> Unit,
     settings: FullAppSettings,
@@ -1283,7 +1303,7 @@ private fun SettingsDetailContent(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(end = 6.dp, bottom = 16.dp),
+            .padding(top = topPadding, end = 6.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         when (category) {
@@ -1356,15 +1376,15 @@ fun SettingsPage(
     fullSettings: FullAppSettings = FullAppSettings(),
     onFullSettingsChange: ((FullAppSettings) -> Unit)? = null,
     languageMode: AppLanguageMode = AppLanguageMode.AUTO,
-    onPrivilegedModeSwitch: ((targetMode: PrivilegeRunMode, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null,
-    onRunAsManageAction: ((install: Boolean, onDone: (success: Boolean, installed: Boolean) -> Unit) -> Unit)? = null,
-    onAutoStartChange: ((enabled: Boolean, onDone: (success: Boolean) -> Unit) -> Unit)? = null,
-    onThemeModeChange: ((mode: AppThemeMode) -> Unit)? = null,
-    onCreateBugReport: ((encrypt: Boolean, onDone: (success: Boolean, outputPathOrMsg: String) -> Unit) -> Unit)? = null,
-    onCheckUpdate: ((onResult: (hasUpdate: Boolean, latestVersion: String, releaseNotes: String) -> Unit) -> Unit)? = null,
+    onPrivilegedModeSwitch: ((PrivilegeRunMode, (Boolean, String?) -> Unit) -> Unit)? = null,
+    onRunAsManageAction: ((Boolean, (Boolean, Boolean) -> Unit) -> Unit)? = null,
+    onAutoStartChange: ((Boolean, (Boolean) -> Unit) -> Unit)? = null,
+    onThemeModeChange: ((AppThemeMode) -> Unit)? = null,
+    onCreateBugReport: ((Boolean, (Boolean, String) -> Unit) -> Unit)? = null,
+    onCheckUpdate: (((Boolean, String, String) -> Unit) -> Unit)? = null,
     onOpenDataDirectory: (() -> Unit)? = null,
     appVersion: String = "v1.0.0",
-    githubRepoUrl: String = "https://github.com/MetaCubeX/mihomo"
+    githubRepoUrl: String = "https://github.com/changqingmundus/ClashPlatform"
 ) {
     val resolvedLang = remember(languageMode) {
         detectSettingsLang(languageMode)
@@ -1374,10 +1394,20 @@ fun SettingsPage(
         settingsStringsFor(resolvedLang)
     }
 
+    val statusBarTop =
+        WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
     var selectedCategory by rememberSaveable {
         mutableStateOf(SettingsCategory.PrivilegedMode)
     }
-    var showMobileDetail by rememberSaveable { mutableStateOf(false) }
+
+    var showMobileDetail by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    PlatformBackHandler(enabled = showMobileDetail) {
+        showMobileDetail = false
+    }
 
     var currentEndpoint by remember(endpointConfig) {
         mutableStateOf(endpointConfig)
@@ -1414,29 +1444,24 @@ fun SettingsPage(
     ) {
         val isWide = maxWidth >= 600.dp
 
-        // 限制设置页面最大宽度，并在宽屏下居中
         Box(
             modifier = Modifier
                 .widthIn(max = 820.dp)
-                .fillMaxWidth()
-                .fillMaxHeight()
+                .fillMaxSize()
                 .align(Alignment.TopCenter)
         ) {
             if (isWide) {
-                // 宽屏：左侧分类 + 右侧详情
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(
-                            horizontal = 16.dp,
-                            vertical = 14.dp
-                        ),
+                        .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
                     SettingsSidebar(
                         selectedCategory = selectedCategory,
                         strings = strings,
                         privilegeSubtitle = privilegeSubtitle,
+                        topPadding = statusBarTop + 14.dp,
                         onSelectCategory = {
                             selectedCategory = it
                         },
@@ -1453,6 +1478,7 @@ fun SettingsPage(
                         SettingsDetailContent(
                             category = selectedCategory,
                             strings = strings,
+                            topPadding = statusBarTop + 14.dp,
                             endpoint = currentEndpoint,
                             onUpdateEndpoint = updateEndpoint,
                             settings = currentSettings,
@@ -1470,64 +1496,99 @@ fun SettingsPage(
                     }
                 }
             } else {
-                // 手機直向：先顯示分類清單，點擊後切換到詳情頁，避免詳情被擠在下面。
-                if (!showMobileDetail) {
+                Box(modifier = Modifier.fillMaxSize()) {
+
+                    // 主页面始终保留在底层
                     SettingsSidebar(
                         selectedCategory = selectedCategory,
                         strings = strings,
                         privilegeSubtitle = privilegeSubtitle,
+                        topPadding = statusBarTop + 12.dp,
                         onSelectCategory = {
                             selectedCategory = it
                             showMobileDetail = true
                         },
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(12.dp)
+                            .padding(horizontal = 12.dp)
                     )
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+
+                    // 子页面从右侧覆盖进入
+                    AnimatedVisibility(
+                        visible = showMobileDetail,
+                        enter = slideInHorizontally(
+                            initialOffsetX = { it },
+                            animationSpec = tween(260)
+                        ) + fadeIn(
+                            animationSpec = tween(180)
+                        ),
+                        exit = slideOutHorizontally(
+                            targetOffsetX = { it },
+                            animationSpec = tween(220)
+                        ) + fadeOut(
+                            animationSpec = tween(160)
+                        ),
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(canvasBg)
+                                .padding(horizontal = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            IconButton(onClick = { showMobileDetail = false }) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                    contentDescription = "Back"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = statusBarTop + 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        showMobileDetail = false
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                        contentDescription = "Back"
+                                    )
+                                }
+
+                                Text(
+                                    text = selectedCategory.localizedTitle(strings),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = settingsColor(
+                                        SettingsLightPrimaryBlue,
+                                        SettingsDarkPalette.TextPrimary
+                                    )
                                 )
                             }
-                            Text(
-                                text = selectedCategory.localizedTitle(strings),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = settingsColor(
-                                    SettingsLightPrimaryBlue,
-                                    SettingsDarkPalette.TextPrimary
-                                )
-                            )
-                        }
 
-                        SettingsDetailContent(
-                            category = selectedCategory,
-                            strings = strings,
-                            endpoint = currentEndpoint,
-                            onUpdateEndpoint = updateEndpoint,
-                            settings = currentSettings,
-                            onUpdateSettings = updateSettings,
-                            onPrivilegedModeSwitch = onPrivilegedModeSwitch,
-                            onRunAsManageAction = onRunAsManageAction,
-                            onAutoStartChange = onAutoStartChange,
-                            onThemeModeChange = onThemeModeChange,
-                            onCreateBugReport = onCreateBugReport,
-                            onCheckUpdate = onCheckUpdate,
-                            onOpenDataDirectory = onOpenDataDirectory,
-                            appVersion = appVersion,
-                            githubRepoUrl = githubRepoUrl
-                        )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            ) {
+                                SettingsDetailContent(
+                                    category = selectedCategory,
+                                    strings = strings,
+                                    topPadding = 4.dp,
+                                    endpoint = currentEndpoint,
+                                    onUpdateEndpoint = updateEndpoint,
+                                    settings = currentSettings,
+                                    onUpdateSettings = updateSettings,
+                                    onPrivilegedModeSwitch = onPrivilegedModeSwitch,
+                                    onRunAsManageAction = onRunAsManageAction,
+                                    onAutoStartChange = onAutoStartChange,
+                                    onThemeModeChange = onThemeModeChange,
+                                    onCreateBugReport = onCreateBugReport,
+                                    onCheckUpdate = onCheckUpdate,
+                                    onOpenDataDirectory = onOpenDataDirectory,
+                                    appVersion = appVersion,
+                                    githubRepoUrl = githubRepoUrl
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1719,7 +1780,6 @@ private fun PrivilegedModeCard(
         border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(end = 24.dp) // 👈 想右边留多少空白就改这个数字
     ) {
         Column(
             modifier = Modifier

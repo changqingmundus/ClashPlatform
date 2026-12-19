@@ -72,6 +72,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -559,6 +562,7 @@ fun ProfilesPage(
     var showMenuFor by remember { mutableStateOf<Int?>(null) }
     var editingProfileId by remember { mutableStateOf<Int?>(null) }
     var editingYamlFilePath by remember { mutableStateOf<String?>(null) }
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     // 启动时自动扫描 corecfg/profiles 下已导入的配置
     LaunchedEffect(Unit) {
@@ -625,7 +629,12 @@ fun ProfilesPage(
                     .fillMaxWidth()
                     .fillMaxSize()
                     .align(Alignment.TopCenter),
-                contentPadding = PaddingValues(12.dp),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = statusBarTop + 12.dp,
+                    bottom = 12.dp
+                ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
