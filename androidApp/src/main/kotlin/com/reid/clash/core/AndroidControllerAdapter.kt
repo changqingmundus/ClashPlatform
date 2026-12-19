@@ -135,4 +135,92 @@ class AndroidControllerAdapter(
             )
         )
     }
+
+    private val mihomoApi = MihomoHttpApi(
+        baseUrl = "http://127.0.0.1:9090",
+        secret = null
+    )
+
+    fun checkMihomoApi(): Result<String> {
+        return mihomoApi.healthCheck()
+    }
+
+    fun getMihomoVersion(): Result<String> {
+        return runCatching {
+            mihomoApi.getVersion()
+        }
+    }
+
+    fun getProxies(): Result<String> {
+        return runCatching {
+            mihomoApi.getProxies()
+        }
+    }
+
+    fun selectProxy(
+        groupName: String,
+        proxyName: String
+    ): Result<Unit> {
+        return runCatching {
+            mihomoApi.selectProxy(groupName, proxyName)
+        }
+    }
+
+    fun updateConfig(
+        patch: org.json.JSONObject
+    ): Result<String> {
+        return runCatching {
+            mihomoApi.updateConfig(patch)
+        }
+    }
+
+    fun setMode(mode: String): Result<Unit> {
+        return runCatching {
+            val modeValue = when (mode) {
+                "规则", "Rule" -> "rule"
+                "全局", "Global" -> "global"
+                "直连", "Direct" -> "direct"
+                else -> mode.lowercase()
+            }
+
+            mihomoApi.updateConfig(
+                org.json.JSONObject()
+                    .put("mode", modeValue)
+            )
+        }
+    }
+
+    fun setDnsEnabled(enabled: Boolean): Result<Unit> {
+        return runCatching {
+            mihomoApi.updateConfig(
+                org.json.JSONObject()
+                    .put(
+                        "dns",
+                        org.json.JSONObject()
+                            .put("enable", enabled)
+                    )
+            )
+        }
+    }
+
+    fun setHttpSocksEnabled(enabled: Boolean): Result<Unit> {
+        return runCatching {
+            mihomoApi.updateConfig(
+                org.json.JSONObject()
+                    .put("mixed-port", if (enabled) 7890 else 0)
+            )
+        }
+    }
+
+    fun setExternalControllerEnabled(enabled: Boolean): Result<Unit> {
+        return runCatching {
+            mihomoApi.updateConfig(
+                org.json.JSONObject()
+                    .put(
+                        "external-controller",
+                        if (enabled) "127.0.0.1:9090" else ""
+                    )
+            )
+        }
+    }
 }

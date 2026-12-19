@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
 
         // 初始化 Android Mihomo 控制器
         mihomoController = AndroidMihomoController(applicationContext)
-        controllerAdapter = AndroidControllerAdapter(mihomoController)
+        controllerAdapter = AndroidControllerAdapter(controller = mihomoController)
 
         // 注册 Android 文件选择器
         AndroidFilePickerBridge.register { title ->
@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
 
             // 启动或停止 Mihomo 核心
             val handleCoreToggle:
-                (Boolean, (Boolean, String?, String?) -> Unit) -> Unit =
+                        (Boolean, (Boolean, String?, String?) -> Unit) -> Unit =
                 { enabled, onDone ->
 
                     controllerExecutor.execute {
@@ -194,18 +194,33 @@ class MainActivity : ComponentActivity() {
 
                 // 模式切换：HTTP API 尚未接入
                 onModeChange = { mode, onDone ->
-
-                    mainHandler.post {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Android 模式切换接口尚未接入",
-                            Toast.LENGTH_SHORT
-                        ).show()
-
-                        onDone(
-                            false,
-                            "Android Mihomo HTTP API 尚未接入"
+                    controllerExecutor.execute {
+                        val result = runCatching {
+                            controllerAdapter.setMode(mode)
+                        }.fold(
+                            onSuccess = { it },
+                            onFailure = { error ->
+                                Result.failure<Unit>(error)
+                            }
                         )
+
+                        mainHandler.post {
+                            if (result.isSuccess) {
+                                activeMode = mode
+                            } else {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    result.exceptionOrNull()?.message
+                                        ?: "模式切换失败",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+
+                            onDone(
+                                result.isSuccess,
+                                result.exceptionOrNull()?.message
+                            )
+                        }
                     }
                 },
 
@@ -229,34 +244,44 @@ class MainActivity : ComponentActivity() {
 
                 // DNS：等待 Mihomo HTTP API 接入
                 onDnsToggle = { enabled, onDone ->
+                    controllerExecutor.execute {
+                        val result = controllerAdapter.setDnsEnabled(enabled)
 
-                    mainHandler.post {
-                        onDone(
-                            false,
-                            "Android DNS 控制接口尚未接入"
-                        )
+                        mainHandler.post {
+                            onDone(
+                                result.isSuccess,
+                                result.exceptionOrNull()?.message
+                            )
+                        }
                     }
                 },
 
                 // HTTP / SOCKS5：等待 Mihomo HTTP API 接入
                 onHttpSocksToggle = { enabled, onDone ->
+                    controllerExecutor.execute {
+                        val result = controllerAdapter.setHttpSocksEnabled(enabled)
 
-                    mainHandler.post {
-                        onDone(
-                            false,
-                            "Android HTTP/SOCKS5 控制接口尚未接入"
-                        )
+                        mainHandler.post {
+                            onDone(
+                                result.isSuccess,
+                                result.exceptionOrNull()?.message
+                            )
+                        }
                     }
                 },
 
                 // 外部控制：等待 Mihomo HTTP API 接入
                 onExternalCtrlToggle = { enabled, onDone ->
+                    controllerExecutor.execute {
+                        val result =
+                            controllerAdapter.setExternalControllerEnabled(enabled)
 
-                    mainHandler.post {
-                        onDone(
-                            false,
-                            "Android 外部控制接口尚未接入"
-                        )
+                        mainHandler.post {
+                            onDone(
+                                result.isSuccess,
+                                result.exceptionOrNull()?.message
+                            )
+                        }
                     }
                 },
 

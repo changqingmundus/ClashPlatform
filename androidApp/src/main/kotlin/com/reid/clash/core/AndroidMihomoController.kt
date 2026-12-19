@@ -3,78 +3,59 @@ package com.reid.clash
 import android.content.Context
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
-/**
- * Android Mihomo 核心控制器。
- *
- * 当前版本负责：
- * 1. 从 APK assets 部署 ARM64 Mihomo 核心。
- * 2. 设置核心可执行权限。
- * 3. 启动 Mihomo 进程。
- * 4. 停止 Mihomo 进程。
- * 5. 检查运行状态。
- * 6. 保存运行日志。
- *
- * 暂不负责：
- * - HTTP API
- * - 流量统计
- * - Android VPNService
- * - 系统代理设置
- */
 class AndroidMihomoController(
     context: Context
 ) {
-
     companion object {
-        private const val CORE_ASSET_NAME = "mihomo-android-arm64-v8"
-        private const val CORE_FILE_NAME = "mihomo"
+        private const val CORE_FILE_NAME = "libmihomo.so"
         private const val START_CHECK_DELAY_MS = 1000L
     }
 
     private val appContext = context.applicationContext
 
-    /**
-     * Android 应用私有核心目录：
-     *
-     * /data/user/0/<package>/files/corecfg/
-     */
-    val coreDir: File = File(appContext.filesDir, "corecfg")
+    val coreDir: File =
+        File(appContext.filesDir, "corecfg")
 
-    /**
-     * 部署后的 Mihomo 可执行文件。
-     */
-    val coreExecutable: File = File(coreDir, CORE_FILE_NAME)
+    val coreExecutable: File =
+        File(
+            appContext.applicationInfo.nativeLibraryDir,
+            CORE_FILE_NAME
+        )
 
-    /**
-     * 默认配置文件。
-     *
-     * 后续会根据用户当前激活的配置文件传入实际路径。
-     */
-    val defaultConfigFile: File = File(coreDir, "config.yaml")
+    val defaultConfigFile: File =
+        File(coreDir, "config.yaml")
 
-    /**
-     * Mihomo 运行日志。
-     */
-    val logFile: File = File(coreDir, "mihomo.log")
+    val runtimeConfigFile: File =
+        File(coreDir, "runtime.generated.yaml")
 
-    /**
-     * 当前 Mihomo 进程。
-     */
+    val logFile: File =
+        File(coreDir, "mihomo.log")
+
+    val debugLogFile: File =
+        File(appContext.filesDir, "mihomo_debug.txt")
+
+    private val runtimeConfigGenerator =
+        RuntimeConfigGenerator(coreDir)
+
     @Volatile
     private var mihomoProcess: Process? = null
 
-    /**
-     * 获取核心部署状态。
-     */
-    fun isCoreInstalled(): Boolean {
-        return coreExecutable.exists() &&
-                coreExecutable.isFile &&
-                coreExecutable.canExecute()
+    private fun writeDebugLog(message: String) {
+        runCatching {
+            debugLogFile.appendText(
+                "${System.currentTimeMillis()} $message\n"
+            )
+        }
     }
 
-    /**
-     * 获取核心运行状态。
-     */
+    fun isCoreInstalled(): Boolean {
+        return coreExecutable.exists() &&
+            coreExecutable.isFile &&
+            coreExecutable.canExecute()
+    }
+
     fun isRunning(): Boolean {
         val process = mihomoProcess ?: return false
 
@@ -86,99 +67,122 @@ class AndroidMihomoController(
         return true
     }
 
-    /**
-     * 部署 Mihomo Android ARM64 核心。
-     *
-     * 从：
-     * assets/mihomo-android-arm64-v8
-     *
-     * 复制到：
-     * files/corecfg/mihomo
-     */
     @Synchronized
     fun installCore(): Result<File> {
         return runCatching {
-            if (!coreDir.exists() && !coreDir.mkdirs()) {
-                throw IOException("无法创建核心目录：${coreDir.absolutePath}")
+            writeDebugLog("开始检查 Mihomo 核心")
+            writeDebugLog(
+                "nativeLibraryDir=" +
+                    appContext.applicationInfo.nativeLibraryDir
+            )
+            writeDebugLog(
+                "corePath=${coreExecutable.absolutePath}"
+            )
+            writeDebugLog(
+                "exists=${coreExecutable.exists()}"
+            )
+            writeDebugLog(
+                "isFile=${coreExecutable.isFile}"
+            )
+            writeDebugLog(
+                "canExecute=${coreExecutable.canExecute()}"
+            )
+
+            if (!coreExecutable.exists()) {
+                throw IOException(
+                    "找不到 Mihomo 核心：${coreExecutable.absolutePath}"
+                )
             }
 
-            val assetSize = appContext.assets
-                .open(CORE_ASSET_NAME)
-                .use { it.available().toLong() }
-
-            val shouldCopy =
-                !coreExecutable.exists() ||
-                        coreExecutable.length() != assetSize
-
-            if (shouldCopy) {
-                val tempFile = File(coreDir, "$CORE_FILE_NAME.tmp")
-
-                appContext.assets.open(CORE_ASSET_NAME).use { input ->
-                    tempFile.outputStream().use { output ->
-                        input.copyTo(output)
-                    }
-                }
-
-                if (coreExecutable.exists() && !coreExecutable.delete()) {
-                    tempFile.delete()
-                    throw IOException("无法替换旧的 Mihomo 核心文件")
-                }
-
-                if (!tempFile.renameTo(coreExecutable)) {
-                    tempFile.delete()
-                    throw IOException("无法完成 Mihomo 核心文件部署")
-                }
-            }
-
-            // 只允许当前应用用户执行。
-            if (!coreExecutable.setExecutable(true, true)) {
-                throw IOException("无法设置 Mihomo 核心可执行权限")
+            if (!coreExecutable.isFile) {
+                throw IOException(
+                    "Mihomo 核心不是文件：${coreExecutable.absolutePath}"
+                )
             }
 
             if (!coreExecutable.canExecute()) {
-                throw IOException("Mihomo 核心没有可执行权限")
+                throw IOException(
+                    "Mihomo 核心没有执行权限：${coreExecutable.absolutePath}"
+                )
             }
 
+            writeDebugLog(
+                "核心检查成功，size=${coreExecutable.length()}"
+            )
+
             coreExecutable
+        }.onFailure { error ->
+            writeDebugLog(
+                "核心检查失败：${error.stackTraceToString()}"
+            )
         }
     }
 
-    /**
-     * 启动 Mihomo。
-     *
-     * @param configFile Mihomo 配置文件。
-     *
-     * 默认使用：
-     * files/corecfg/config.yaml
-     *
-     * 后续接入 ProfilesPage 后，将传入当前激活配置文件。
-     */
+    fun generateRuntimeConfig(
+        sourceConfig: File
+    ): Result<File> {
+        return runCatching {
+            val generated = runtimeConfigGenerator.generate(
+                sourceConfig = sourceConfig,
+                externalController = "127.0.0.1:9090",
+                mixedPort = 7890,
+                mode = "rule"
+            )
+
+            writeDebugLog(
+                "运行配置已生成：${generated.absolutePath}"
+            )
+
+            generated
+        }.onFailure { error ->
+            writeDebugLog(
+                "生成运行配置失败：${error.stackTraceToString()}"
+            )
+        }
+    }
+
     @Synchronized
     fun startCore(
         configFile: File = defaultConfigFile
     ): Result<Unit> {
         return runCatching {
+            writeDebugLog("开始启动 Mihomo")
+            writeDebugLog(
+                "原始配置路径=${configFile.absolutePath}"
+            )
 
             if (isRunning()) {
+                writeDebugLog("Mihomo 已经在运行")
                 return@runCatching
             }
 
-            // 确保核心已经部署。
             installCore().getOrThrow()
 
-            if (!configFile.exists() || !configFile.isFile) {
+            if (!coreDir.exists() && !coreDir.mkdirs()) {
                 throw IOException(
-                    "找不到 Mihomo 配置文件：${configFile.absolutePath}"
+                    "无法创建核心目录：${coreDir.absolutePath}"
                 )
             }
 
-            if (!logFile.parentFile!!.exists() &&
-                !logFile.parentFile!!.mkdirs()
-            ) {
-                throw IOException("无法创建 Mihomo 日志目录")
+            if (!configFile.exists() || !configFile.isFile) {
+                throw IOException(
+                    "找不到原始配置文件：${configFile.absolutePath}"
+                )
             }
 
-            // 清理旧日志。
+            val runtimeConfig =
+                generateRuntimeConfig(configFile).getOrThrow()
+
+            if (!runtimeConfig.exists() || !runtimeConfig.isFile) {
+                throw IOException(
+                    "运行配置文件不存在：${runtimeConfig.absolutePath}"
+                )
+            }
+
+            writeDebugLog(
+                "运行配置路径=${runtimeConfig.absolutePath}"
+            )
+
             if (logFile.exists()) {
                 logFile.writeText("")
             }
@@ -188,7 +192,11 @@ class AndroidMihomoController(
                 "-d",
                 coreDir.absolutePath,
                 "-f",
-                configFile.absolutePath
+                runtimeConfig.absolutePath
+            )
+
+            writeDebugLog(
+                "启动命令=${command.joinToString(" ")}"
             )
 
             val process = ProcessBuilder(command)
@@ -199,7 +207,11 @@ class AndroidMihomoController(
 
             mihomoProcess = process
 
-            // 等待核心启动并检查是否立即退出。
+            writeDebugLog("ProcessBuilder 启动成功")
+            writeDebugLog(
+                "processAlive=${process.isAlive}"
+            )
+
             Thread.sleep(START_CHECK_DELAY_MS)
 
             if (!process.isAlive) {
@@ -213,16 +225,18 @@ class AndroidMihomoController(
                     "Mihomo 启动失败。\n$logContent"
                 )
             }
+
+            writeDebugLog("Mihomo 启动成功")
+        }.onFailure { error ->
+            writeDebugLog(
+                "启动失败：${error.stackTraceToString()}"
+            )
         }
     }
 
-    /**
-     * 停止 Mihomo。
-     */
     @Synchronized
     fun stopCore(): Result<Unit> {
         return runCatching {
-
             val process = mihomoProcess
 
             if (process == null || !process.isAlive) {
@@ -232,8 +246,10 @@ class AndroidMihomoController(
 
             process.destroy()
 
-            // 等待正常退出。
-            val stopped = process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
+            val stopped = process.waitFor(
+                3,
+                TimeUnit.SECONDS
+            )
 
             if (!stopped) {
                 process.destroyForcibly()
@@ -241,25 +257,24 @@ class AndroidMihomoController(
             }
 
             mihomoProcess = null
+            writeDebugLog("Mihomo 已停止")
+        }.onFailure { error ->
+            writeDebugLog(
+                "停止失败：${error.stackTraceToString()}"
+            )
         }
     }
 
-    /**
-     * 获取 Mihomo 日志内容。
-     */
     fun readLog(): String {
         return runCatching {
             if (logFile.exists()) {
-                logFile.readText()
+                logFile.readText(Charsets.UTF_8)
             } else {
                 ""
             }
         }.getOrDefault("")
     }
 
-    /**
-     * 获取核心文件大小。
-     */
     fun getCoreSize(): Long {
         return if (coreExecutable.exists()) {
             coreExecutable.length()

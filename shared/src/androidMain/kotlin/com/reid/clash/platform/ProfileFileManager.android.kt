@@ -35,20 +35,31 @@ actual object ProfileFileManager {
     private fun validateYaml(file: File) {
         require(
             file.extension.equals("yaml", true) ||
-                file.extension.equals("yml", true)
+                    file.extension.equals("yml", true)
         ) {
             "Only YAML configuration files are supported."
         }
     }
 
     private fun safeName(name: String): String {
-        val cleaned = name
+        var cleaned = name
             .substringAfterLast('/')
             .substringAfterLast('\\')
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
             .trim()
 
-        return cleaned.ifBlank { "profile.yaml" }
+        if (cleaned.isBlank()) {
+            cleaned = "profile.yaml"
+        }
+
+        if (
+            !cleaned.endsWith(".yaml", ignoreCase = true) &&
+            !cleaned.endsWith(".yml", ignoreCase = true)
+        ) {
+            cleaned += ".yaml"
+        }
+
+        return cleaned
     }
 
     private fun uniqueFile(directory: File, name: String): File {
@@ -90,10 +101,10 @@ actual object ProfileFileManager {
             .listFiles()
             ?.filter {
                 it.isFile &&
-                    (
-                        it.extension.equals("yaml", true) ||
-                            it.extension.equals("yml", true)
-                        )
+                        (
+                                it.extension.equals("yaml", true) ||
+                                        it.extension.equals("yml", true)
+                                )
             }
             ?.sortedByDescending { it.lastModified() }
             ?.map { profileInfo(it) }
@@ -126,31 +137,47 @@ actual object ProfileFileManager {
         name: String,
         url: String
     ): ProfileFileInfo = withContext(Dispatchers.IO) {
+        require(
+            url.startsWith("http://", ignoreCase = true) ||
+                    url.startsWith("https://", ignoreCase = true)
+        ) {
+            "Only HTTP and HTTPS URLs are supported."
+        }
 
         val destination = uniqueFile(
             profilesDir(),
             safeName(name)
         )
 
-        val connection = URL(url).openConnection()
-            as HttpURLConnection
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+            useCaches = false
+            setRequestProperty(
+                "User-Agent",
+                "ClashPlatform/1.0"
+            )
+            setRequestProperty(
+                "Accept",
+                "application/yaml,text/yaml,text/plain,*/*"
+            )
+        }
 
         try {
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 15_000
-            connection.requestMethod = "GET"
-            connection.setRequestProperty(
-                "User-Agent",
-                "MyProxyClient/1.0"
-            )
-
             connection.connect()
 
             val status = connection.responseCode
 
             if (status !in 200..299) {
+                val errorText = connection.errorStream
+                    ?.bufferedReader()
+                    ?.use { it.readText() }
+                    .orEmpty()
+
                 throw IllegalStateException(
-                    "Download failed: HTTP $status"
+                    "Download failed: HTTP $status $errorText"
                 )
             }
 
@@ -161,12 +188,10 @@ actual object ProfileFileManager {
             }
 
             validateYaml(destination)
-
             profileInfo(destination)
-
-        } catch (e: Exception) {
+        } catch (error: Throwable) {
             destination.delete()
-            throw e
+            throw error
         } finally {
             connection.disconnect()
         }
@@ -277,7 +302,7 @@ actual object ProfileFileManager {
 
         require(
             !destination.exists() ||
-                destination.absolutePath == oldFile.absolutePath
+                    destination.absolutePath == oldFile.absolutePath
         ) {
             "A profile with this name already exists."
         }
