@@ -3,6 +3,8 @@ package com.reid.clash
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 
 class MihomoHttpApi(
@@ -14,6 +16,11 @@ class MihomoHttpApi(
         path: String,
         body: String? = null
     ): String {
+        // Android 的 HttpURLConnection 不支持 PATCH，走原始 Socket
+        if (method.equals("PATCH", ignoreCase = true)) {
+            return patchViaSocket(path, body.orEmpty())
+        }
+
         val connection = URL("$baseUrl$path")
             .openConnection() as HttpURLConnection
 
@@ -67,80 +74,79 @@ class MihomoHttpApi(
         }
     }
 
-    fun getVersion(): String {
-        return request("GET", "/version")
-    }
+    private fun patchViaSocket(path: String, body: String): String {
+        val uri = URL("$baseUrl$path")
+        val host = uri.host
+        val port = if (uri.port > 0) uri.port else 80
+        val fullPath = (uri.path.ifBlank { "/" }) +
+            (if (uri.query != null) "?${uri.query}" else "")
+        val bodyBytes = body.toByteArray(Charsets.UTF_8)
 
-    fun getConfigs(): String {
-        return request("GET", "/configs")
-    }
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(host, port), 5_000)
+            socket.soTimeout = 10_000
 
-    fun getProxies(): String {
-        return request("GET", "/proxies")
-    }
+            val header = buildString {
+                append("PATCH $fullPath HTTP/1.1\r\n")
+                append("Host: $host:$port\r\n")
+                if (!secret.isNullOrBlank()) {
+                    append("Authorization: Bearer $secret\r\n")
+                }
+                append("Content-Type: application/json; charset=utf-8\r\n")
+                append("Content-Length: ${bodyBytes.size}\r\n")
+                append("Connection: close\r\n")
+                append("\r\n")
+            }
 
-    fun getProxy(name: String): String {
-        return request(
-            "GET",
-            "/proxies/${encodePath(name)}"
-        )
-    }
+            val out = socket.getOutputStream()
+            out.write(header.toByteArray(Charsets.UTF_8))
+            out.write(bodyBytes)
+            out.flush()
 
-    fun selectProxy(
-        groupName: String,
-        proxyName: String
-    ) {
-        val body = JSONObject()
-            .put("name", proxyName)
-            .toString()
+            val raw = socket.getInputStream()
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
 
-        request(
-            method = "PUT",
-            path = "/proxies/${encodePath(groupName)}",
-            body = body
-        )
-    }
+            val splitIdx = raw.indexOf("\r\n\r\n")
+            val headerPart = if (splitIdx >= 0) raw.substring(0, splitIdx) else raw
+            val bodyPart = if (splitIdx >= 0) raw.substring(splitIdx + 4) else ""
 
-    fun updateConfig(
-        patch: JSONObject
-    ): String {
-        return request(
-            method = "PATCH",
-            path = "/configs",
-            body = patch.toString()
-        )
-    }
+            val statusLine = headerPart.lineSequence().firstOrNull().orEmpty()
+            val code = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 0
 
-    fun reloadConfig(
-        payload: JSONObject
-    ): String {
-        return request(
-            method = "PUT",
-            path = "/configs",
-            body = payload.toString()
-        )
-    }
+            if (code !in 200..299) {
+                throw IOException("Mihomo API 请求失败：HTTP $code\n$bodyPart")
+            }
 
-    fun getConnections(): String {
-        return request("GET", "/connections")
-    }
-
-    fun closeConnection(id: String) {
-        request(
-            method = "DELETE",
-            path = "/connections/${encodePath(id)}"
-        )
-    }
-
-    fun healthCheck(): Result<String> {
-        return runCatching {
-            getVersion()
+            return bodyPart
         }
     }
 
-    private fun encodePath(value: String): String {
-        return java.net.URLEncoder
-            .encode(value, Charsets.UTF_8.name())
-            .replace("+", "%20")
+    fun getVersion(): String = request("GET", "/version")
+    fun getConfigs(): String = request("GET", "/configs")
+    fun getProxies(): String = request("GET", "/proxies")
+    fun getProxy(name: String): String = request("GET", "/proxies/${encodePath(name)}")
+
+    fun selectProxy(groupName: String, proxyName: String) {
+        val body = JSONObject().put("name", proxyName).toString()
+        request("PUT", "/proxies/${encodePath(groupName)}", body)
     }
+
+    fun updateConfig(patch: JSONObject): String =
+        request("PATCH", "/configs", patch.toString())
+
+    fun reloadConfig(payload: JSONObject): String =
+        request("PUT", "/configs", payload.toString())
+
+    fun getConnections(): String = request("GET", "/connections")
+
+    fun closeConnection(id: String) {
+        request("DELETE", "/connections/${encodePath(id)}")
+    }
+
+    fun healthCheck(): Result<String> = runCatching { getVersion() }
+
+    private fun encodePath(value: String): String =
+        java.net.URLEncoder.encode(value, Charsets.UTF_8.name())
+            .replace("+", "%20")
 }

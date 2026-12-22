@@ -2,297 +2,169 @@ package com.reid.clash
 
 import android.content.Context
 import android.content.Intent
+import android.net.VpnService
+import android.os.Build
+import com.reid.clash.core.TrafficSample
+import org.json.JSONObject
 import java.io.File
 
 class AndroidControllerAdapter(
-    private val context: Context,
+    context: Context,
     private val controller: AndroidMihomoController
 ) {
+    private val appContext = context.applicationContext
+
     private var activeConfigFile: File? = null
 
-    private val appContext =
-        context.applicationContext
+    private val mihomoApi = MihomoHttpApi(
+        baseUrl = "http://127.0.0.1:9090",
+        secret = null
+    )
 
-    private val mihomoApi =
-        MihomoHttpApi(
-            baseUrl = "http://127.0.0.1:9090",
-            secret = null
-        )
+    fun isRunning(): Boolean = controller.isRunning()
 
-    fun isRunning(): Boolean {
-        return controller.isRunning()
-    }
-
-    fun isCoreInstalled(): Boolean {
-        return controller.isCoreInstalled()
-    }
+    fun isCoreInstalled(): Boolean = controller.isCoreInstalled()
 
     fun installCore(): Result<String> {
         return controller.installCore().map {
-            "Mihomo Android ARM64 核心部署成功"
+            "Mihomo Android ARM64 核心已准备"
         }
     }
 
-    fun setActiveConfigFile(
-        filePath: String?
-    ): Result<Unit> {
+    fun setActiveConfigFile(filePath: String?): Result<Unit> {
         return runCatching {
             if (filePath.isNullOrBlank()) {
                 activeConfigFile = null
                 return@runCatching
             }
 
-            val file =
-                File(filePath)
-
-            if (!file.exists() ||
-                !file.isFile
-            ) {
-                throw IllegalArgumentException(
-                    "配置文件不存在：" +
-                        file.absolutePath
-                )
+            val file = File(filePath)
+            require(file.exists() && file.isFile) {
+                "配置文件不存在：${file.absolutePath}"
             }
-
             activeConfigFile = file
         }
     }
 
-    fun getActiveConfigFile(): File? {
-        return activeConfigFile
-    }
+    fun getActiveConfigFile(): File? = activeConfigFile
 
     fun startCore(): Result<Unit> {
         return runCatching {
-            val tunFd =
-                MihomoVpnService.currentTunFd
-
-            if (tunFd < 0) {
-                throw IllegalStateException(
-                    "VPN 尚未建立，TUN fd 无效"
-                )
-            }
-
-            val configFile =
-                activeConfigFile
-                    ?: controller.defaultConfigFile
-
-            controller.startCore(
-                configFile = configFile,
-                tunFd = tunFd
-            ).getOrThrow()
+            val configFile = activeConfigFile ?: controller.defaultConfigFile
+            controller.startCore(configFile).getOrThrow()
         }
     }
 
-    fun stopCore(): Result<Unit> {
-        return controller.stopCore()
+    fun stopCore(): Result<Unit> = controller.stopCore()
+
+    suspend fun sampleRealTraffic(mode: String): TrafficSample {
+        return controller.sampleRealTraffic(mode)
     }
+
+    fun resetTrafficSampler() = controller.resetTrafficSampler()
 
     fun startVpn(): Result<Unit> {
         return runCatching {
-            val prepareIntent =
-                android.net.VpnService.prepare(
-                    appContext
-                )
+            val prepareIntent = VpnService.prepare(appContext)
+            require(prepareIntent == null) { "尚未取得 VPN 权限，请先授权" }
 
-            if (prepareIntent != null) {
-                throw IllegalStateException(
-                    "尚未取得 VPN 权限，请先授权"
-                )
+            val intent = Intent(appContext, MihomoVpnService::class.java).apply {
+                action = MihomoVpnService.ACTION_START
             }
 
-            val intent =
-                Intent(
-                    appContext,
-                    MihomoVpnService::class.java
-                ).apply {
-                    action =
-                        MihomoVpnService.ACTION_START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                appContext.startForegroundService(intent)
+            } else {
+                appContext.startService(intent)
+            }
+
+            var started = false
+            for (i in 0 until 50) {
+                if (MihomoVpnService.currentTunFd >= 0) {
+                    started = true
+                    break
                 }
-
-            appContext.startService(intent)
-
-            var tunFd = -1
-
-            repeat(30) {
-                tunFd =
-                    MihomoVpnService.currentTunFd
-
-                if (tunFd >= 0) {
-                    return@repeat
-                }
-
                 Thread.sleep(100)
             }
 
-            if (tunFd < 0) {
-                throw IllegalStateException(
-                    "VPN 建立失败，未取得 TUN fd"
-                )
-            }
+            require(started) { "VPN 建立失败，未取得 TUN FD" }
         }
     }
 
     fun stopVpn(): Result<Unit> {
         return runCatching {
-            val intent =
-                Intent(
-                    appContext,
-                    MihomoVpnService::class.java
-                ).apply {
-                    action =
-                        MihomoVpnService.ACTION_STOP
-                }
-
+            val intent = Intent(appContext, MihomoVpnService::class.java).apply {
+                action = MihomoVpnService.ACTION_STOP
+            }
             appContext.startService(intent)
 
-            repeat(20) {
-                if (MihomoVpnService.currentTunFd < 0) {
-                    return@repeat
-                }
-
+            for (i in 0 until 30) {
+                if (MihomoVpnService.currentTunFd < 0) break
                 Thread.sleep(100)
             }
+            controller.resetTrafficSampler()
         }
     }
 
-    fun setSystemProxyEnabled(
-        enabled: Boolean
-    ): Result<String> {
+    fun setSystemProxyEnabled(enabled: Boolean): Result<String> {
         return if (enabled) {
-            startVpn().map {
-                "Android VPN 已启动"
-            }
+            startVpn().map { "Android VPN 已启动" }
         } else {
-            stopVpn().map {
-                "Android VPN 已停止"
+            stopVpn().map { "Android VPN 已停止" }
+        }
+    }
+
+    fun setTunEnabled(enabled: Boolean): Result<String> = setSystemProxyEnabled(enabled)
+
+    fun checkMihomoApi(): Result<String> = mihomoApi.healthCheck()
+
+    fun getMihomoVersion(): Result<String> = runCatching { mihomoApi.getVersion() }
+
+    fun getProxies(): Result<String> = runCatching { mihomoApi.getProxies() }
+
+    fun selectProxy(groupName: String, proxyName: String): Result<Unit> {
+        return runCatching { mihomoApi.selectProxy(groupName, proxyName) }
+    }
+
+    fun updateConfig(patch: JSONObject): Result<String> {
+        return runCatching { mihomoApi.updateConfig(patch) }
+    }
+
+    fun setMode(mode: String): Result<Unit> {
+        return runCatching {
+            val value = when (mode) {
+                "规则", "Rule" -> "rule"
+                "全局", "Global" -> "global"
+                "直连", "Direct" -> "direct"
+                else -> mode.lowercase()
             }
+            mihomoApi.updateConfig(JSONObject().put("mode", value))
         }
     }
 
-    fun setTunEnabled(
-        enabled: Boolean
-    ): Result<String> {
-        return setSystemProxyEnabled(enabled)
-    }
-
-    fun readLog(): String {
-        return controller.readLog()
-    }
-
-    fun getCoreSize(): Long {
-        return controller.getCoreSize()
-    }
-
-    fun checkMihomoApi(): Result<String> {
-        return mihomoApi.healthCheck()
-    }
-
-    fun getMihomoVersion(): Result<String> {
+    fun setDnsEnabled(enabled: Boolean): Result<Unit> {
         return runCatching {
-            mihomoApi.getVersion()
-        }
-    }
-
-    fun getProxies(): Result<String> {
-        return runCatching {
-            mihomoApi.getProxies()
-        }
-    }
-
-    fun selectProxy(
-        groupName: String,
-        proxyName: String
-    ): Result<Unit> {
-        return runCatching {
-            mihomoApi.selectProxy(
-                groupName,
-                proxyName
+            mihomoApi.updateConfig(
+                JSONObject().put("dns", JSONObject().put("enable", enabled))
             )
         }
     }
 
-    fun updateConfig(
-        patch: org.json.JSONObject
-    ): Result<String> {
+    fun setHttpSocksEnabled(enabled: Boolean): Result<Unit> {
         return runCatching {
-            mihomoApi.updateConfig(patch)
-        }
-    }
-
-    fun setMode(
-        mode: String
-    ): Result<Unit> {
-        return runCatching {
-            val modeValue =
-                when (mode) {
-                    "规则", "Rule" ->
-                        "rule"
-
-                    "全局", "Global" ->
-                        "global"
-
-                    "直连", "Direct" ->
-                        "direct"
-
-                    else ->
-                        mode.lowercase()
-                }
-
             mihomoApi.updateConfig(
-                org.json.JSONObject()
-                    .put("mode", modeValue)
+                JSONObject().put("mixed-port", if (enabled) 7893 else 0)
             )
         }
     }
 
-    fun setDnsEnabled(
-        enabled: Boolean
-    ): Result<Unit> {
+    fun setExternalControllerEnabled(enabled: Boolean): Result<Unit> {
         return runCatching {
             mihomoApi.updateConfig(
-                org.json.JSONObject()
-                    .put(
-                        "dns",
-                        org.json.JSONObject()
-                            .put("enable", enabled)
-                    )
-            )
-        }
-    }
-
-    fun setHttpSocksEnabled(
-        enabled: Boolean
-    ): Result<Unit> {
-        return runCatching {
-            mihomoApi.updateConfig(
-                org.json.JSONObject()
-                    .put(
-                        "mixed-port",
-                        if (enabled) {
-                            7890
-                        } else {
-                            0
-                        }
-                    )
-            )
-        }
-    }
-
-    fun setExternalControllerEnabled(
-        enabled: Boolean
-    ): Result<Unit> {
-        return runCatching {
-            mihomoApi.updateConfig(
-                org.json.JSONObject()
-                    .put(
-                        "external-controller",
-                        if (enabled) {
-                            "127.0.0.1:9090"
-                        } else {
-                            ""
-                        }
-                    )
+                JSONObject().put(
+                    "external-controller",
+                    if (enabled) "127.0.0.1:9090" else ""
+                )
             )
         }
     }

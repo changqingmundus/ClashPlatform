@@ -13,12 +13,22 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.tooling.preview.Preview
+import com.reid.clash.main.pages.ActiveConnectionInfo
+import com.reid.clash.main.pages.ExternalReferenceInfo
+import com.reid.clash.main.pages.OverviewCardsRuntimeInfo
+import com.reid.clash.main.pages.PersistentTrafficStats
+import com.reid.clash.main.pages.RealtimeTrafficSpeeds
 import com.reid.clash.platform.AndroidFilePickerBridge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
@@ -26,425 +36,301 @@ class MainActivity : ComponentActivity() {
     private lateinit var mihomoController: AndroidMihomoController
     private lateinit var controllerAdapter: AndroidControllerAdapter
 
-    private val mainHandler =
-        Handler(Looper.getMainLooper())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val controllerExecutor = Executors.newSingleThreadExecutor()
 
-    private val controllerExecutor =
-        Executors.newSingleThreadExecutor()
+    private var pendingVpnStart = false
 
     private val filePickerLauncher =
-        registerForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             AndroidFilePickerBridge.onResult(
-                if (result.resultCode == RESULT_OK) {
-                    result.data?.data
-                } else {
-                    null
-                }
+                if (result.resultCode == RESULT_OK) result.data?.data else null
             )
         }
 
     private val vpnPermissionLauncher =
-        registerForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-
-            if (result.resultCode != RESULT_OK) {
-                Toast.makeText(
-                    this,
-                    "VPN 权限未允许",
-                    Toast.LENGTH_LONG
-                ).show()
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK && pendingVpnStart) {
+                pendingVpnStart = false
+                startVpnService()
             } else {
-                Toast.makeText(
-                    this,
-                    "VPN 权限已允许，请再次点击 Proxy",
-                    Toast.LENGTH_SHORT
-                ).show()
+                pendingVpnStart = false
+                Toast.makeText(this, "VPN 权限未允许", Toast.LENGTH_LONG).show()
             }
         }
 
-    override fun onCreate(
-        savedInstanceState: Bundle?
-    ) {
+    override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
-            statusBarStyle =
-                SystemBarStyle.light(
-                    Color.TRANSPARENT,
-                    Color.TRANSPARENT
-                ),
-            navigationBarStyle =
-                SystemBarStyle.light(
-                    Color.TRANSPARENT,
-                    Color.TRANSPARENT
-                )
+            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         )
 
         super.onCreate(savedInstanceState)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.isStatusBarContrastEnforced =
-                false
-
-            window.isNavigationBarContrastEnforced =
-                false
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
         }
 
-        AndroidPlatformContext.initialize(
-            applicationContext
+        AndroidPlatformContext.initialize(applicationContext)
+
+        mihomoController = AndroidMihomoController(applicationContext)
+
+        controllerAdapter = AndroidControllerAdapter(
+            context = applicationContext,
+            controller = mihomoController
         )
 
-        mihomoController =
-            AndroidMihomoController(
-                applicationContext
-            )
-
-        controllerAdapter =
-            AndroidControllerAdapter(
-                context = applicationContext,
-                controller = mihomoController
-            )
+        AndroidPlatformContext.trafficSampleProvider = { mode ->
+            controllerAdapter.sampleRealTraffic(mode)
+        }
 
         AndroidFilePickerBridge.register { title ->
-
-            val intent =
-                Intent(
-                    Intent.ACTION_OPEN_DOCUMENT
-                ).apply {
-                    addCategory(
-                        Intent.CATEGORY_OPENABLE
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_TITLE, title)
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    arrayOf(
+                        "application/x-yaml",
+                        "application/yaml",
+                        "text/yaml",
+                        "text/plain",
+                        "application/octet-stream"
                     )
-
-                    type = "*/*"
-
-                    putExtra(
-                        Intent.EXTRA_TITLE,
-                        title
-                    )
-
-                    putExtra(
-                        Intent.EXTRA_MIME_TYPES,
-                        arrayOf(
-                            "application/x-yaml",
-                            "application/yaml",
-                            "text/yaml",
-                            "text/plain",
-                            "application/octet-stream"
-                        )
-                    )
-                }
-
+                )
+            }
             filePickerLauncher.launch(intent)
         }
 
         setContent {
-            var activeProfileName by remember {
-                mutableStateOf<String?>(null)
+            var activeProfileName by remember { mutableStateOf<String?>(null) }
+            var activeConfigFilePath by remember { mutableStateOf<String?>(null) }
+            var activeMode by remember { mutableStateOf("规则") }
+            var coreRunning by remember { mutableStateOf(false) }
+
+            var speeds by remember { mutableStateOf(RealtimeTrafficSpeeds()) }
+            var deltaStats by remember { mutableStateOf<PersistentTrafficStats?>(null) }
+            var activeConnectionsList by remember {
+                mutableStateOf<List<ActiveConnectionInfo>>(emptyList())
+            }
+            var externalRefsList by remember {
+                mutableStateOf<List<ExternalReferenceInfo>>(emptyList())
+            }
+            var liveConnectionsCount by remember { mutableStateOf(0L) }
+            var cardsRuntimeInfo by remember {
+                mutableStateOf(OverviewCardsRuntimeInfo())
             }
 
-            var activeConfigFilePath by remember {
-                mutableStateOf<String?>(null)
+            // 定时轮询 9090 /connections，驱动共享 UI 刷新
+            LaunchedEffect(Unit) {
+                while (true) {
+                    val running = MihomoVpnService.currentTunFd >= 0
+                    if (running) {
+                        val sample = withContext(Dispatchers.IO) {
+                            controllerAdapter.sampleRealTraffic(activeMode)
+                        }
+
+                        speeds = sample.speeds
+                        deltaStats = sample.deltaStats
+                        activeConnectionsList = sample.activeConnectionsList
+                        externalRefsList = sample.externalRefsList
+                        liveConnectionsCount = sample.activeConnections
+                        coreRunning = true
+
+                        cardsRuntimeInfo = OverviewCardsRuntimeInfo()
+                    } else {
+                        coreRunning = false
+                        speeds = RealtimeTrafficSpeeds()
+                        deltaStats = PersistentTrafficStats()
+                        activeConnectionsList = emptyList()
+                        liveConnectionsCount = 0L
+                    }
+
+                    delay(1000L)
+                }
             }
 
-            var activeMode by remember {
-                mutableStateOf("规则")
-            }
-
-            var coreRunning by remember {
-                mutableStateOf(false)
-            }
-
-            androidx.compose.runtime.LaunchedEffect(
-                Unit
-            ) {
+            val startVpnWithConfig: ((Boolean, String?, String?) -> Unit) -> Unit = { onDone ->
                 controllerExecutor.execute {
-                    val running =
-                        runCatching {
-                            controllerAdapter.isRunning()
-                        }.getOrDefault(false)
+                    val result = runCatching {
+                        val sourcePath = activeConfigFilePath
+                        val sourceConfig = if (!sourcePath.isNullOrBlank()) {
+                            File(sourcePath)
+                        } else {
+                            mihomoController.defaultConfigFile
+                        }
+
+                        if (!sourceConfig.exists() || !sourceConfig.isFile) {
+                            throw IllegalStateException("请先选择配置文件")
+                        }
+
+                        controllerAdapter
+                            .setActiveConfigFile(sourceConfig.absolutePath)
+                            .getOrThrow()
+
+                        mihomoController
+                            .generateRuntimeConfig(sourceConfig)
+                            .getOrThrow()
+                    }
 
                     mainHandler.post {
-                        coreRunning = running
+                        if (result.isFailure) {
+                            val message = result.exceptionOrNull()?.message
+                                ?: "生成运行配置失败"
+                            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                            onDone(false, message, null)
+                            return@post
+                        }
+
+                        val prepareIntent = VpnService.prepare(this@MainActivity)
+                        if (prepareIntent != null) {
+                            pendingVpnStart = true
+                            vpnPermissionLauncher.launch(prepareIntent)
+                            onDone(false, "请先允许 VPN 权限", null)
+                        } else {
+                            startVpnService()
+                            coreRunning = true
+                            onDone(true, null, null)
+                        }
                     }
                 }
             }
 
-            val handleCoreToggle:
-                        (Boolean, (Boolean, String?, String?) -> Unit) -> Unit =
-                { enabled, onDone ->
-
-                    val prepareIntent =
-                        if (enabled) {
-                            VpnService.prepare(this@MainActivity)
-                        } else {
-                            null
-                        }
-
-                    if (prepareIntent != null) {
-                        vpnPermissionLauncher.launch(
-                            prepareIntent
-                        )
-
-                        onDone(
-                            false,
-                            "请先允许 VPN 权限",
-                            null
-                        )
-                    } else {
-                        controllerExecutor.execute {
-                            val result =
-                                runCatching {
-                                    if (enabled) {
-                                        controllerAdapter
-                                            .setActiveConfigFile(
-                                                activeConfigFilePath
-                                            )
-                                            .getOrThrow()
-
-                                        controllerAdapter
-                                            .startVpn()
-                                            .getOrThrow()
-
-                                        controllerAdapter
-                                            .startCore()
-                                            .getOrThrow()
-                                    } else {
-                                        controllerAdapter
-                                            .stopCore()
-                                            .getOrThrow()
-
-                                        controllerAdapter
-                                            .stopVpn()
-                                            .getOrThrow()
-                                    }
-                                }
-
-                            mainHandler.post {
-                                val success =
-                                    result.isSuccess
-
-                                /*
-                                 * 只有 VPN 和 Mihomo 都成功，
-                                 * 开关才显示开启。
-                                 */
-                                coreRunning =
-                                    success && enabled
-
-                                val message =
-                                    result
-                                        .exceptionOrNull()
-                                        ?.message
-                                        ?: result
-                                            .exceptionOrNull()
-                                            ?.toString()
-
-                                if (!success) {
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        message
-                                            ?: "Mihomo 操作失败",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-
-                                onDone(
-                                    success,
-                                    message,
-                                    null
-                                )
-                            }
-                        }
-                    }
-                }
+            val stopVpnAndReset: () -> Unit = {
+                stopVpnService()
+                controllerAdapter.resetTrafficSampler()
+                coreRunning = false
+                speeds = RealtimeTrafficSpeeds()
+                deltaStats = PersistentTrafficStats()
+                activeConnectionsList = emptyList()
+                liveConnectionsCount = 0L
+            }
 
             App(
-                onSystemProxyToggle = { enabled,
-                                        onDone ->
-
-                    handleCoreToggle(
-                        enabled,
-                        onDone
-                    )
+                onSystemProxyToggle = { enabled, onDone ->
+                    if (enabled) {
+                        startVpnWithConfig { ok, msg, code -> onDone(ok, msg, code) }
+                    } else {
+                        stopVpnAndReset()
+                        onDone(true, null, null)
+                    }
                 },
 
-                onModeChange = { mode,
-                                 onDone ->
-
+                onModeChange = { mode, onDone ->
                     controllerExecutor.execute {
-                        val result =
-                            runCatching {
-                                controllerAdapter
-                                    .setMode(mode)
-                            }.fold(
-                                onSuccess = {
-                                    it
-                                },
-                                onFailure = { error ->
-                                    Result.failure<Unit>(
-                                        error
-                                    )
-                                }
-                            )
-
+                        val result = runCatching { controllerAdapter.setMode(mode) }
                         mainHandler.post {
                             if (result.isSuccess) {
                                 activeMode = mode
                             } else {
                                 Toast.makeText(
                                     this@MainActivity,
-                                    result
-                                        .exceptionOrNull()
-                                        ?.message
-                                        ?: "模式切换失败",
+                                    result.exceptionOrNull()?.message ?: "模式切换失败",
                                     Toast.LENGTH_LONG
                                 ).show()
                             }
-
-                            onDone(
-                                result.isSuccess,
-                                result
-                                    .exceptionOrNull()
-                                    ?.message
-                            )
+                            onDone(result.isSuccess, result.exceptionOrNull()?.message)
                         }
                     }
                 },
 
-                onTunToggle = { enabled,
-                                onDone ->
+                onTunToggle = { enabled, onDone ->
+                    if (enabled) {
+                        startVpnWithConfig { ok, msg, _ -> onDone(ok, msg) }
+                    } else {
+                        stopVpnAndReset()
+                        onDone(true, null)
+                    }
+                },
 
+                onDnsToggle = { enabled, onDone ->
                     controllerExecutor.execute {
-                        val result =
-                            if (enabled) {
-                                controllerAdapter
-                                    .startVpn()
-                            } else {
-                                controllerAdapter
-                                    .stopVpn()
-                            }
-
+                        val result = controllerAdapter.setDnsEnabled(enabled)
                         mainHandler.post {
-                            onDone(
-                                result.isSuccess,
-                                result
-                                    .exceptionOrNull()
-                                    ?.message
-                            )
+                            onDone(result.isSuccess, result.exceptionOrNull()?.message)
                         }
                     }
                 },
 
-                onDnsToggle = { enabled,
-                                onDone ->
-
+                onHttpSocksToggle = { enabled, onDone ->
                     controllerExecutor.execute {
-                        val result =
-                            controllerAdapter
-                                .setDnsEnabled(enabled)
-
+                        val result = controllerAdapter.setHttpSocksEnabled(enabled)
                         mainHandler.post {
-                            onDone(
-                                result.isSuccess,
-                                result
-                                    .exceptionOrNull()
-                                    ?.message
-                            )
+                            onDone(result.isSuccess, result.exceptionOrNull()?.message)
                         }
                     }
                 },
 
-                onHttpSocksToggle = { enabled,
-                                      onDone ->
-
+                onExternalCtrlToggle = { enabled, onDone ->
                     controllerExecutor.execute {
-                        val result =
-                            controllerAdapter
-                                .setHttpSocksEnabled(
-                                    enabled
-                                )
-
+                        val result = controllerAdapter.setExternalControllerEnabled(enabled)
                         mainHandler.post {
-                            onDone(
-                                result.isSuccess,
-                                result
-                                    .exceptionOrNull()
-                                    ?.message
-                            )
+                            onDone(result.isSuccess, result.exceptionOrNull()?.message)
                         }
                     }
                 },
 
-                onExternalCtrlToggle = { enabled,
-                                         onDone ->
+                onActiveProfileChanged = { profileName, configFilePath ->
+                    activeProfileName = profileName
+                    activeConfigFilePath = configFilePath
 
                     controllerExecutor.execute {
-                        val result =
-                            controllerAdapter
-                                .setExternalControllerEnabled(
-                                    enabled
-                                )
-
-                        mainHandler.post {
-                            onDone(
-                                result.isSuccess,
-                                result
-                                    .exceptionOrNull()
-                                    ?.message
-                            )
-                        }
-                    }
-                },
-
-                onActiveProfileChanged = { profileName,
-                                           configFilePath ->
-
-                    activeProfileName =
-                        profileName
-
-                    activeConfigFilePath =
-                        configFilePath
-
-                    controllerExecutor.execute {
-                        val result =
-                            controllerAdapter
-                                .setActiveConfigFile(
-                                    configFilePath
-                                )
-
+                        val result = controllerAdapter.setActiveConfigFile(configFilePath)
                         if (result.isFailure) {
-                            val message =
-                                result
-                                    .exceptionOrNull()
-                                    ?.message
-                                    ?: "配置文件设置失败"
-
+                            val message = result.exceptionOrNull()?.message
+                                ?: "配置文件设置失败"
                             mainHandler.post {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    message,
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
                             }
                         }
                     }
                 },
 
-                activeProfileName =
-                    activeProfileName,
+                activeProfileName = activeProfileName,
+                activeMode = activeMode,
 
-                activeMode =
-                    activeMode
+                // 新增：把实时流量/连接数据传给共享 UI
+                speeds = speeds,
+                incomingDeltaStats = deltaStats,
+                activeConnectionsList = activeConnectionsList,
+                externalRefsList = externalRefsList,
+                liveConnectionsCount = liveConnectionsCount,
+                cardsRuntimeInfo = cardsRuntimeInfo,
+                onClearStats = {
+                    controllerAdapter.resetTrafficSampler()
+                    deltaStats = PersistentTrafficStats()
+                    speeds = RealtimeTrafficSpeeds()
+                    activeConnectionsList = emptyList()
+                    liveConnectionsCount = 0L
+                }
             )
         }
     }
 
+    private fun startVpnService() {
+        val intent = Intent(this, MihomoVpnService::class.java).apply {
+            action = MihomoVpnService.ACTION_START
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+    }
+
+    private fun stopVpnService() {
+        val intent = Intent(this, MihomoVpnService::class.java).apply {
+            action = MihomoVpnService.ACTION_STOP
+        }
+        startService(intent)
+    }
+
     override fun onDestroy() {
         AndroidFilePickerBridge.unregister()
-
         controllerExecutor.shutdownNow()
-
         super.onDestroy()
     }
 

@@ -20,14 +20,6 @@ import java.time.Duration
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 
-data class TrafficSample(
-    val speeds: RealtimeTrafficSpeeds,
-    val deltaStats: PersistentTrafficStats,
-    val activeConnections: Long = 0L,
-    val activeConnectionsList: List<ActiveConnectionInfo> = emptyList(),
-    val externalRefsList: List<ExternalReferenceInfo> = emptyList()
-)
-
 private fun formatRate(bytesPerSec: Long): String {
     val safe = bytesPerSec.coerceAtLeast(0L)
     if (safe < 1024L) return "$safe Bytes/s"
