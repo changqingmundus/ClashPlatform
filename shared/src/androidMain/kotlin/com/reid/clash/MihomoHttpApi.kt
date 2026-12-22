@@ -127,6 +127,21 @@ class MihomoHttpApi(
     fun getProxies(): String = request("GET", "/proxies")
     fun getProxy(name: String): String = request("GET", "/proxies/${encodePath(name)}")
 
+    fun getProxyDelay(
+        proxyName: String,
+        url: String = "http://www.gstatic.com/generate_204",
+        timeout: Int = 3000
+    ): String {
+        val encodedUrl = java.net.URLEncoder.encode(
+            url,
+            Charsets.UTF_8.name()
+        )
+        return request(
+            "GET",
+            "/proxies/${encodePath(proxyName)}/delay?timeout=$timeout&url=$encodedUrl"
+        )
+    }
+
     fun selectProxy(groupName: String, proxyName: String) {
         val body = JSONObject().put("name", proxyName).toString()
         request("PUT", "/proxies/${encodePath(groupName)}", body)

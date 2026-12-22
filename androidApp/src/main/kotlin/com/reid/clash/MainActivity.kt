@@ -120,7 +120,11 @@ class MainActivity : ComponentActivity() {
             }
             var liveConnectionsCount by remember { mutableStateOf(0L) }
             var cardsRuntimeInfo by remember {
-                mutableStateOf(OverviewCardsRuntimeInfo())
+                mutableStateOf(
+                    OverviewCardsRuntimeInfo().copy(
+                        externalCtrlListen = "127.0.0.1:9090"
+                    )
+                )
             }
 
             // 定时轮询 9090 /connections，驱动共享 UI 刷新
@@ -138,8 +142,6 @@ class MainActivity : ComponentActivity() {
                         externalRefsList = sample.externalRefsList
                         liveConnectionsCount = sample.activeConnections
                         coreRunning = true
-
-                        cardsRuntimeInfo = OverviewCardsRuntimeInfo()
                     } else {
                         coreRunning = false
                         speeds = RealtimeTrafficSpeeds()
@@ -291,7 +293,6 @@ class MainActivity : ComponentActivity() {
                 activeProfileName = activeProfileName,
                 activeMode = activeMode,
 
-                // 新增：把实时流量/连接数据传给共享 UI
                 speeds = speeds,
                 incomingDeltaStats = deltaStats,
                 activeConnectionsList = activeConnectionsList,
@@ -304,6 +305,19 @@ class MainActivity : ComponentActivity() {
                     speeds = RealtimeTrafficSpeeds()
                     activeConnectionsList = emptyList()
                     liveConnectionsCount = 0L
+                },
+
+                // Proxy 页：拉分组、选节点、测速
+                onFetchProxiesGroups = {
+                    controllerAdapter.fetchProxiesGroups()
+                },
+
+                onSelectProxyNode = { groupName, nodeName ->
+                    controllerAdapter.selectProxyNode(groupName, nodeName)
+                },
+
+                onTestProxyGroupDelay = { _, nodeNames ->
+                    controllerAdapter.testGroupDelays(nodeNames)
                 }
             )
         }

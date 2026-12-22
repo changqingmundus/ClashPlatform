@@ -1,4 +1,4 @@
-package com.reid.clash
+package com.reid.clash.core
 
 import android.content.Context
 import com.reid.clash.core.AndroidTrafficSampler

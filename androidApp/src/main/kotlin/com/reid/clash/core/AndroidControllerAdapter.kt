@@ -1,10 +1,17 @@
-package com.reid.clash
+package com.reid.clash.core
 
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import com.reid.clash.core.TrafficSample
+import com.reid.clash.main.pages.ProxyGroupItem
+import com.reid.clash.main.pages.parseProxyGroupsFromYaml
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
@@ -125,6 +132,44 @@ class AndroidControllerAdapter(
     fun selectProxy(groupName: String, proxyName: String): Result<Unit> {
         return runCatching { mihomoApi.selectProxy(groupName, proxyName) }
     }
+
+    suspend fun selectProxyNode(
+        groupName: String,
+        nodeName: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            mihomoApi.selectProxy(groupName, nodeName)
+        }
+    }
+
+    suspend fun testGroupDelays(
+        nodeNames: List<String>
+    ): Map<String, Long?> = coroutineScope {
+        nodeNames.map { node ->
+            async(Dispatchers.IO) {
+                val delay = runCatching {
+                    val raw = mihomoApi.getProxyDelay(node)
+                    JSONObject(raw).optLong("delay", -1L)
+                        .takeIf { it > 0L }
+                }.getOrNull()
+
+                node to delay
+            }
+        }.awaitAll().toMap(LinkedHashMap())
+    }
+
+    suspend fun fetchProxiesGroups(): Result<List<ProxyGroupItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val configFile = activeConfigFile ?: controller.defaultConfigFile
+                val yaml = if (configFile.exists() && configFile.isFile) {
+                    configFile.readText(Charsets.UTF_8)
+                } else {
+                    ""
+                }
+                parseProxyGroupsFromYaml(yaml)
+            }
+        }
 
     fun updateConfig(patch: JSONObject): Result<String> {
         return runCatching { mihomoApi.updateConfig(patch) }
