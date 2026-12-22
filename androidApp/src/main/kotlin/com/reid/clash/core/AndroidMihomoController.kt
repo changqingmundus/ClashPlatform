@@ -1,8 +1,9 @@
 package com.reid.clash.core
 
 import android.content.Context
-import com.reid.clash.core.AndroidTrafficSampler
-import com.reid.clash.core.TrafficSample
+import com.reid.clash.MihomoVpnService
+import com.reid.clash.NativeMihomoBridge
+import com.reid.clash.RuntimeConfigGenerator
 import com.reid.clash.main.pages.PersistentTrafficStats
 import com.reid.clash.main.pages.RealtimeTrafficSpeeds
 import kotlinx.coroutines.Dispatchers
@@ -33,47 +34,32 @@ class AndroidMihomoController(
 
     val defaultConfigFile = File(coreDir, "config.yaml")
 
-    val runtimeConfigFile = File(
-        coreDir,
-        "runtime.generated.yaml"
-    )
+    val runtimeConfigFile = File(coreDir, "runtime.generated.yaml")
 
     val logFile = File(coreDir, "mihomo.log")
 
-    val debugLogFile = File(
-        appContext.filesDir,
-        "mihomo_debug.txt"
-    )
+    val debugLogFile = File(appContext.filesDir, "mihomo_debug.txt")
 
-    private val runtimeConfigGenerator =
-        RuntimeConfigGenerator(coreDir)
+    private val runtimeConfigGenerator = RuntimeConfigGenerator(coreDir)
 
     private val trafficSampler = AndroidTrafficSampler()
 
     private fun writeDebugLog(message: String) {
         runCatching {
-            debugLogFile.appendText(
-                "${System.currentTimeMillis()} $message\n"
-            )
+            debugLogFile.appendText("${System.currentTimeMillis()} $message\n")
         }
     }
 
     private fun readLogSafely(): String {
         return runCatching {
-            if (logFile.exists()) {
-                logFile.readText(Charsets.UTF_8)
-            } else {
-                ""
-            }
+            if (logFile.exists()) logFile.readText(Charsets.UTF_8) else ""
         }.getOrDefault("")
     }
 
     private fun isControllerReady(): Boolean {
         return runCatching {
-            val connection =
-                URL("http://$CONTROLLER_HOST:$CONTROLLER_PORT/version")
-                    .openConnection() as HttpURLConnection
-
+            val connection = URL("http://$CONTROLLER_HOST:$CONTROLLER_PORT/version")
+                .openConnection() as HttpURLConnection
             try {
                 connection.requestMethod = "GET"
                 connection.connectTimeout = HTTP_TIMEOUT_MS
@@ -113,8 +99,7 @@ class AndroidMihomoController(
     }
 
     fun isRunning(): Boolean {
-        return MihomoVpnService.currentTunFd >= 0 &&
-            isControllerReady()
+        return MihomoVpnService.currentTunFd >= 0 && isControllerReady()
     }
 
     fun installCore(): Result<File> {
@@ -138,9 +123,7 @@ class AndroidMihomoController(
         }
     }
 
-    fun generateRuntimeConfig(
-        sourceConfig: File
-    ): Result<File> {
+    fun generateRuntimeConfig(sourceConfig: File): Result<File> {
         return runCatching {
             if (!sourceConfig.exists() || !sourceConfig.isFile) {
                 throw IOException("原始配置不存在：${sourceConfig.absolutePath}")
@@ -160,9 +143,7 @@ class AndroidMihomoController(
         }
     }
 
-    fun startCore(
-        configFile: File = defaultConfigFile
-    ): Result<Unit> {
+    fun startCore(configFile: File = defaultConfigFile): Result<Unit> {
         return runCatching {
             installCore().getOrThrow()
             generateRuntimeConfig(configFile).getOrThrow()

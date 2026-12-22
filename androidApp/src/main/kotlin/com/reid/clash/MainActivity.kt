@@ -25,6 +25,8 @@ import com.reid.clash.main.pages.OverviewCardsRuntimeInfo
 import com.reid.clash.main.pages.PersistentTrafficStats
 import com.reid.clash.main.pages.RealtimeTrafficSpeeds
 import com.reid.clash.platform.AndroidFilePickerBridge
+import com.reid.clash.core.AndroidControllerAdapter
+import com.reid.clash.core.AndroidMihomoController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -210,6 +212,23 @@ class MainActivity : ComponentActivity() {
                 liveConnectionsCount = 0L
             }
 
+            // 稳定 Proxy 页回调，避免顶层流量更新导致回调实例变化
+            val onFetchProxiesGroups = remember {
+                suspend { controllerAdapter.fetchProxiesGroups() }
+            }
+
+            val onSelectProxyNode = remember {
+                suspend { groupName: String, nodeName: String ->
+                    controllerAdapter.selectProxyNode(groupName, nodeName)
+                }
+            }
+
+            val onTestProxyGroupDelay = remember {
+                suspend { _: String, nodeNames: List<String> ->
+                    controllerAdapter.testGroupDelays(nodeNames)
+                }
+            }
+
             App(
                 onSystemProxyToggle = { enabled, onDone ->
                     if (enabled) {
@@ -308,17 +327,9 @@ class MainActivity : ComponentActivity() {
                 },
 
                 // Proxy 页：拉分组、选节点、测速
-                onFetchProxiesGroups = {
-                    controllerAdapter.fetchProxiesGroups()
-                },
-
-                onSelectProxyNode = { groupName, nodeName ->
-                    controllerAdapter.selectProxyNode(groupName, nodeName)
-                },
-
-                onTestProxyGroupDelay = { _, nodeNames ->
-                    controllerAdapter.testGroupDelays(nodeNames)
-                }
+                onFetchProxiesGroups = onFetchProxiesGroups,
+                onSelectProxyNode = onSelectProxyNode,
+                onTestProxyGroupDelay = onTestProxyGroupDelay
             )
         }
     }

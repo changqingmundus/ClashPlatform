@@ -86,6 +86,10 @@ private object ProxyTestTaskScope {
     val delays = mutableStateMapOf<String, Long?>()
 }
 
+private object ProxiesPageCache {
+    var groups: List<ProxyGroupItem> = emptyList()
+}
+
 data class ProxyNodeItem(
     val name: String,
     val typeLabel: String,
@@ -286,8 +290,8 @@ fun ProxiesPage(
 
     val isGlobalMode = remember(activeMode) {
         activeMode.equals("GLOBAL", ignoreCase = true) ||
-            activeMode.contains("全局") ||
-            activeMode.contains("全域")
+                activeMode.contains("全局") ||
+                activeMode.contains("全域")
     }
 
     val fallbackGlobalGroups = remember {
@@ -303,8 +307,8 @@ fun ProxiesPage(
         )
     }
 
-    var groups by remember { mutableStateOf(emptyList<ProxyGroupItem>()) }
-    var isLoading by remember { mutableStateOf(true) }
+    var groups by remember { mutableStateOf(ProxiesPageCache.groups) }
+    var isLoading by remember { mutableStateOf(ProxiesPageCache.groups.isEmpty()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
     var selectedMap by rememberSaveable { mutableStateOf(emptyMap<String, String>()) }
@@ -349,6 +353,8 @@ fun ProxiesPage(
     fun applyLoadedGroups(loaded: List<ProxyGroupItem>) {
         val ordered = processGroups(loaded)
         groups = ordered
+        ProxiesPageCache.groups = ordered
+
 
         val nextSelected = selectedMap.toMutableMap()
         val nextExpanded = expandedMap.toMutableMap()
@@ -386,14 +392,19 @@ fun ProxiesPage(
 
         var hasLocalData = false
 
-        val yamlText = ProfileFileManager.readActiveConfig()
-        if (!yamlText.isNullOrBlank()) {
-            val localGroups = parseProxyGroupsFromYaml(yamlText)
-            if (localGroups.isNotEmpty()) {
-                applyLoadedGroups(localGroups)
-                hasLocalData = true
-                isLoading = false
+        val localGroups = withContext(Dispatchers.Default) {
+            val yamlText = ProfileFileManager.readActiveConfig()
+            if (yamlText.isNullOrBlank()) {
+                emptyList()
+            } else {
+                parseProxyGroupsFromYaml(yamlText)
             }
+        }
+
+        if (localGroups.isNotEmpty()) {
+            applyLoadedGroups(localGroups)
+            hasLocalData = true
+            isLoading = false
         }
 
         val fetcher = onFetchGroups
@@ -454,10 +465,10 @@ fun ProxiesPage(
                     val headerBounds = groupHeaderWindowBounds[group.name]
                     val nodeBounds = groupNodeWindowBounds[group.name]
                     headerY != null &&
-                        headerBounds != null &&
-                        nodeBounds != null &&
-                        headerBounds.second <= containerTopY + statusBarTopPx + 12f &&
-                        nodeBounds.second > threshold
+                            headerBounds != null &&
+                            nodeBounds != null &&
+                            headerBounds.second <= containerTopY + statusBarTopPx + 12f &&
+                            nodeBounds.second > threshold
                 }
                 .maxByOrNull { group -> groupHeaderWindowPositions[group.name] ?: Float.NEGATIVE_INFINITY }
                 ?.name
@@ -636,8 +647,10 @@ fun ProxiesPage(
                                                 horizontalArrangement = Arrangement.spacedBy(spacing)
                                             ) {
                                                 rowNodes.forEach { node ->
-                                                    val isSelected = currentSelected.equals(node.name, ignoreCase = true)
-                                                    val delayMs = delaysMap["${group.name}::${node.name}"] ?: node.delayMs
+                                                    val isSelected =
+                                                        currentSelected.equals(node.name, ignoreCase = true)
+                                                    val delayMs =
+                                                        delaysMap["${group.name}::${node.name}"] ?: node.delayMs
                                                     val displayTitle = when (node.name.uppercase()) {
                                                         "DIRECT" -> strings.directTitle
                                                         "REJECT" -> strings.rejectTitle
@@ -665,7 +678,10 @@ fun ProxiesPage(
                                                         border = if (isSelected) {
                                                             BorderStroke(
                                                                 1.dp,
-                                                                proxiesColor(Color.Transparent, ProxiesDarkPalette.BorderBlue)
+                                                                proxiesColor(
+                                                                    Color.Transparent,
+                                                                    ProxiesDarkPalette.BorderBlue
+                                                                )
                                                             )
                                                         } else {
                                                             BorderStroke(1.dp, unselectedNodeBorder)
@@ -705,7 +721,8 @@ fun ProxiesPage(
                                                                 )
                                                             }
 
-                                                            val accentColor = if (isSelected) Color.White else nodeAccentColor
+                                                            val accentColor =
+                                                                if (isSelected) Color.White else nodeAccentColor
                                                             val nodeKey = "${group.name}::${node.name}"
 
                                                             val delayText = when {
@@ -733,15 +750,21 @@ fun ProxiesPage(
                                                                     .size(28.dp)
                                                                     .clip(CircleShape)
                                                                     .clickable {
-                                                                        val tester = onTestGroupDelay ?: return@clickable
+                                                                        val tester =
+                                                                            onTestGroupDelay ?: return@clickable
                                                                         if (testingNodeSet.contains(nodeKey)) return@clickable
                                                                         testingNodeSet.add(nodeKey)
                                                                         ProxyTestTaskScope.scope.launch {
                                                                             try {
-                                                                                val results = tester(group.name, listOf(node.name))
-                                                                                delaysMap = delaysMap.toMutableMap().apply {
-                                                                                    this[nodeKey] = results[node.name]
-                                                                                }
+                                                                                val results = tester(
+                                                                                    group.name,
+                                                                                    listOf(node.name)
+                                                                                )
+                                                                                delaysMap =
+                                                                                    delaysMap.toMutableMap().apply {
+                                                                                        this[nodeKey] =
+                                                                                            results[node.name]
+                                                                                    }
                                                                             } finally {
                                                                                 testingNodeSet.remove(nodeKey)
                                                                             }
@@ -998,9 +1021,9 @@ fun ProxiesPage(
                             if (maxScroll > 0 && scrollbarHeightPx > 0) {
                                 coroutineScope.launch {
                                     val next = (
-                                        scrollState.value +
-                                            dragAmount * maxScroll / scrollbarHeightPx
-                                        ).toInt().coerceIn(0, maxScroll)
+                                            scrollState.value +
+                                                    dragAmount * maxScroll / scrollbarHeightPx
+                                            ).toInt().coerceIn(0, maxScroll)
                                     scrollState.scrollTo(next)
                                 }
                             }

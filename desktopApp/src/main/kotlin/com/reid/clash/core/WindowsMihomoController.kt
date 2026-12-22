@@ -74,6 +74,11 @@ class WindowsMihomoController(
     private var prevGlobalUploadTotal: Long = -1L
     private var prevGlobalDownloadTotal: Long = -1L
     private var lastSampleTimeMs: Long = 0L
+    private var hasBaseline: Boolean = false
+    private var warmupFrames: Int = 0
+
+    @Volatile
+    private var cachedExternalRefs: List<ExternalReferenceInfo> = emptyList()
 
     init {
         syncEffectiveAddressesFromConfig()
@@ -118,6 +123,15 @@ class WindowsMihomoController(
                 else -> "rule"
             }
         }
+    }
+
+    private fun resetSamplingState() {
+        prevConnMap.clear()
+        prevGlobalUploadTotal = -1L
+        prevGlobalDownloadTotal = -1L
+        lastSampleTimeMs = 0L
+        hasBaseline = false
+        warmupFrames = 3
     }
 
     fun isRunning(): Boolean {
@@ -403,6 +417,29 @@ class WindowsMihomoController(
             .start()
     }
 
+    private suspend fun waitForControllerReady(
+        timeoutMs: Long = 3000L
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val ok = runCatching {
+                val urlStr = "${getControllerBaseUrl().trimEnd('/')}/version"
+                val request = newAuthorizedRequestBuilder(urlStr)
+                    .GET()
+                    .build()
+                val response = httpClient.send(
+                    request,
+                    HttpResponse.BodyHandlers.discarding()
+                )
+                response.statusCode() in 200..299
+            }.getOrDefault(false)
+
+            if (ok) return true
+            delay(150)
+        }
+        return false
+    }
+
     suspend fun startCore(): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             if (isRunning()) {
@@ -442,7 +479,7 @@ class WindowsMihomoController(
 
             var newProcess = launchProcess(activeConfig)
 
-            delay(1000)
+            delay(500)
 
             if (!newProcess.isAlive && configFile.isFile) {
                 val errTail = runCatching {
@@ -456,7 +493,7 @@ class WindowsMihomoController(
                     )
 
                     newProcess = launchProcess(configFile)
-                    delay(1000)
+                    delay(500)
                 }
             }
 
@@ -478,12 +515,11 @@ class WindowsMihomoController(
 
             process = newProcess
 
-            syncEffectiveAddressesFromConfig()
+            waitForControllerReady(3000L)
 
-            prevConnMap.clear()
-            prevGlobalUploadTotal = -1L
-            prevGlobalDownloadTotal = -1L
-            lastSampleTimeMs = System.currentTimeMillis()
+            syncEffectiveAddressesFromConfig()
+            resetSamplingState()
+            cachedExternalRefs = scanExternalReferences()
 
             println(
                 "[Mihomo] Core started, " +
@@ -492,7 +528,6 @@ class WindowsMihomoController(
             )
 
             Result.success(Unit)
-
         } catch (e: Exception) {
             process = null
             e.printStackTrace()
@@ -519,16 +554,10 @@ class WindowsMihomoController(
             }
 
             process = null
-
-            prevConnMap.clear()
-            prevGlobalUploadTotal = -1L
-            prevGlobalDownloadTotal = -1L
-            lastSampleTimeMs = 0L
+            resetSamplingState()
 
             println("[Mihomo] Core stopped")
-
             Result.success(Unit)
-
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -567,7 +596,7 @@ class WindowsMihomoController(
     ): HttpRequest.Builder {
         val builder = HttpRequest.newBuilder()
             .uri(URI.create(urlStr))
-            .timeout(Duration.ofSeconds(2))
+            .timeout(Duration.ofMillis(1200))
             .header("Accept", "application/json")
 
         val secret = getEffectiveSecret()
@@ -632,7 +661,6 @@ class WindowsMihomoController(
                         )
                     )
                 }
-
             } catch (e: Exception) {
                 Result.failure(
                     IllegalStateException(
@@ -646,9 +674,17 @@ class WindowsMihomoController(
     suspend fun setTunEnabled(enabled: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
             if (!isRunning()) {
-                return@withContext Result.success(
-                    if (enabled) "TUN 已开启" else "TUN 已关闭"
-                )
+                if (enabled) {
+                    val startRes = startCore()
+                    if (startRes.isFailure) {
+                        return@withContext Result.failure(
+                            startRes.exceptionOrNull()
+                                ?: IllegalStateException("启动内核失败")
+                        )
+                    }
+                } else {
+                    return@withContext Result.success("TUN 已关闭")
+                }
             }
 
             val urlStr = "${getControllerBaseUrl().trimEnd('/')}/configs"
@@ -671,7 +707,6 @@ class WindowsMihomoController(
                         )
                     )
                 }
-
             } catch (e: Exception) {
                 Result.failure(
                     IllegalStateException(
@@ -684,15 +719,45 @@ class WindowsMihomoController(
 
     suspend fun setDnsEnabled(enabled: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
-            val info = syncEffectiveAddressesFromConfig()
-
-            Result.success(
+            if (!isRunning()) {
                 if (enabled) {
-                    "DNS 服务器已监听在 ${info.dnsListen}"
+                    val startRes = startCore()
+                    if (startRes.isFailure) {
+                        return@withContext Result.failure(
+                            startRes.exceptionOrNull()
+                                ?: IllegalStateException("启动内核失败")
+                        )
+                    }
                 } else {
-                    "DNS 服务器已关闭"
+                    val info = syncEffectiveAddressesFromConfig()
+                    return@withContext Result.success("DNS 服务器已关闭 (${info.dnsListen})")
                 }
-            )
+            }
+
+            val info = syncEffectiveAddressesFromConfig()
+            val urlStr = "${getControllerBaseUrl().trimEnd('/')}/configs"
+            val body = """{"dns":{"enable":$enabled}}"""
+
+            return@withContext try {
+                val (code, respBody) = sendPatchJson(urlStr, body)
+                if (code in 200..299) {
+                    Result.success(
+                        if (enabled) {
+                            "DNS 服务器已监听在 ${info.dnsListen}"
+                        } else {
+                            "DNS 服务器已关闭"
+                        }
+                    )
+                } else {
+                    Result.failure(
+                        IllegalStateException("DNS 设置失败 (HTTP $code):$respBody")
+                    )
+                }
+            } catch (e: Exception) {
+                Result.failure(
+                    IllegalStateException("控制接口请求异常: ${e.message}", e)
+                )
+            }
         }
 
     suspend fun setHttpSocksEnabled(enabled: Boolean): Result<String> =
@@ -852,7 +917,6 @@ class WindowsMihomoController(
 
                         currentProviderName =
                             trimmed.removeSuffix(":").trim()
-
                     } else if (
                         currentProviderName.isNotBlank() &&
                         trimmed.contains(":")
@@ -876,7 +940,6 @@ class WindowsMihomoController(
                             }
                         }
                     }
-
                 } else if (
                     currentSection == "GeoX URL" &&
                     trimmed.contains(":")
@@ -923,6 +986,7 @@ class WindowsMihomoController(
             }
         }
 
+        cachedExternalRefs = refs
         return refs
     }
 
@@ -930,17 +994,54 @@ class WindowsMihomoController(
     // 实时流量与连接统计
     // ============================================================
 
+    private fun buildActiveConnectionList(
+        parsedConns: List<ParsedConn>,
+        mode: String
+    ): List<ActiveConnectionInfo> {
+        val activeInfoList = ArrayList<ActiveConnectionInfo>(parsedConns.size)
+
+        for (item in parsedConns) {
+            val isDirect = isDirectChain(item.chains, mode)
+
+            val chainDisplay = if (item.chains.isNotEmpty()) {
+                item.chains.asReversed().joinToString(" -> ")
+            } else if (isDirect) {
+                "DIRECT"
+            } else {
+                mode
+            }
+
+            activeInfoList.add(
+                ActiveConnectionInfo(
+                    id = item.id,
+                    hostOrTarget = item.hostOrTarget,
+                    processName = item.processName,
+                    chainSummary = chainDisplay,
+                    uploadBytes = item.upload,
+                    downloadBytes = item.download
+                )
+            )
+        }
+
+        return activeInfoList
+    }
+
+    private fun connKey(item: ParsedConn): String {
+        return if (item.start.isNotBlank()) {
+            "${item.id}|${item.start}"
+        } else {
+            item.id
+        }
+    }
+
     suspend fun sampleRealTraffic(
         mode: String = currentMode
     ): TrafficSample = withContext(Dispatchers.IO) {
 
-        val externalRefs = scanExternalReferences()
+        val externalRefs = cachedExternalRefs
 
         if (!isRunning()) {
-            prevConnMap.clear()
-            prevGlobalUploadTotal = -1L
-            prevGlobalDownloadTotal = -1L
-            lastSampleTimeMs = 0L
+            resetSamplingState()
 
             return@withContext TrafficSample(
                 speeds = RealtimeTrafficSpeeds(),
@@ -950,19 +1051,6 @@ class WindowsMihomoController(
                 externalRefsList = externalRefs
             )
         }
-
-        val nowMs = System.currentTimeMillis()
-
-        val elapsedSec = if (lastSampleTimeMs > 0L) {
-            max(
-                0.25,
-                (nowMs - lastSampleTimeMs) / 1000.0
-            )
-        } else {
-            1.0
-        }
-
-        lastSampleTimeMs = nowMs
 
         val urlStr =
             "${getControllerBaseUrl().trimEnd('/')}/connections"
@@ -984,12 +1072,13 @@ class WindowsMihomoController(
             } else {
                 ""
             }
-
         }.getOrDefault("")
 
-        // 控制接口暂时不可用时，保留上一次成功采样的连接数。
+        val sampleTimeMs = System.currentTimeMillis()
+
         if (jsonText.isBlank()) {
             val lastConnectionCount = prevConnMap.size.toLong()
+            resetSamplingState()
 
             return@withContext TrafficSample(
                 speeds = RealtimeTrafficSpeeds(),
@@ -1012,13 +1101,89 @@ class WindowsMihomoController(
             "downloadTotal"
         )
 
+        val parsedConns = parseConnectionsJson(jsonText)
+        val activeInfoList = buildActiveConnectionList(parsedConns, mode)
+        val actualConnectionCount = parsedConns.size.toLong()
+
+        // 预热阶段：只建立基线，不输出速度，避免内核启动/系统代理开启瞬间的初始化流量产生假尖峰
+        if (warmupFrames > 0) {
+            prevConnMap.clear()
+            for (item in parsedConns) {
+                prevConnMap[connKey(item)] = ConnBytes(
+                    item.upload,
+                    item.download
+                )
+            }
+
+            if (globalUploadTotal != null && globalUploadTotal >= 0L) {
+                prevGlobalUploadTotal = globalUploadTotal
+            }
+            if (globalDownloadTotal != null && globalDownloadTotal >= 0L) {
+                prevGlobalDownloadTotal = globalDownloadTotal
+            }
+
+            lastSampleTimeMs = sampleTimeMs
+            hasBaseline = true
+            warmupFrames -= 1
+
+            return@withContext TrafficSample(
+                speeds = RealtimeTrafficSpeeds(),
+                deltaStats = PersistentTrafficStats(
+                    connectedCount = actualConnectionCount,
+                    forwardedCount = 0L
+                ),
+                activeConnections = actualConnectionCount,
+                activeConnectionsList = activeInfoList,
+                externalRefsList = externalRefs
+            )
+        }
+
+        if (!hasBaseline) {
+            prevConnMap.clear()
+            for (item in parsedConns) {
+                prevConnMap[connKey(item)] = ConnBytes(
+                    item.upload,
+                    item.download
+                )
+            }
+
+            if (globalUploadTotal != null && globalUploadTotal >= 0L) {
+                prevGlobalUploadTotal = globalUploadTotal
+            }
+            if (globalDownloadTotal != null && globalDownloadTotal >= 0L) {
+                prevGlobalDownloadTotal = globalDownloadTotal
+            }
+
+            lastSampleTimeMs = sampleTimeMs
+            hasBaseline = true
+
+            return@withContext TrafficSample(
+                speeds = RealtimeTrafficSpeeds(),
+                deltaStats = PersistentTrafficStats(
+                    connectedCount = actualConnectionCount,
+                    forwardedCount = 0L
+                ),
+                activeConnections = actualConnectionCount,
+                activeConnectionsList = activeInfoList,
+                externalRefsList = externalRefs
+            )
+        }
+
+        val elapsedSec = if (lastSampleTimeMs > 0L) {
+            max(
+                0.2,
+                (sampleTimeMs - lastSampleTimeMs) / 1000.0
+            )
+        } else {
+            1.0
+        }
+
+        lastSampleTimeMs = sampleTimeMs
+
         var globalUpDelta = 0L
         var globalDownDelta = 0L
 
-        if (
-            globalUploadTotal != null &&
-            globalUploadTotal >= 0L
-        ) {
+        if (globalUploadTotal != null && globalUploadTotal >= 0L) {
             if (
                 prevGlobalUploadTotal >= 0L &&
                 globalUploadTotal >= prevGlobalUploadTotal
@@ -1026,14 +1191,10 @@ class WindowsMihomoController(
                 globalUpDelta =
                     globalUploadTotal - prevGlobalUploadTotal
             }
-
             prevGlobalUploadTotal = globalUploadTotal
         }
 
-        if (
-            globalDownloadTotal != null &&
-            globalDownloadTotal >= 0L
-        ) {
+        if (globalDownloadTotal != null && globalDownloadTotal >= 0L) {
             if (
                 prevGlobalDownloadTotal >= 0L &&
                 globalDownloadTotal >= prevGlobalDownloadTotal
@@ -1041,35 +1202,25 @@ class WindowsMihomoController(
                 globalDownDelta =
                     globalDownloadTotal - prevGlobalDownloadTotal
             }
-
             prevGlobalDownloadTotal = globalDownloadTotal
         }
 
-        // 解析 Mihomo 当前全部活动连接。
-        val parsedConns = parseConnectionsJson(jsonText)
+        val currentMap = HashMap<String, ConnBytes>(parsedConns.size)
 
-        val currentMap = HashMap<String, ConnBytes>(
-            parsedConns.size
-        )
-
-        val activeInfoList = ArrayList<ActiveConnectionInfo>(
-            parsedConns.size
-        )
-
-        var directUpDelta = 0L
-        var directDownDelta = 0L
-        var proxyUpDelta = 0L
-        var proxyDownDelta = 0L
+        var directUpActive = 0L
+        var directDownActive = 0L
+        var proxyUpActive = 0L
+        var proxyDownActive = 0L
         var newConnCount = 0L
 
         for (item in parsedConns) {
-            currentMap[item.id] = ConnBytes(
+            val key = connKey(item)
+            currentMap[key] = ConnBytes(
                 item.upload,
                 item.download
             )
 
-            val prev = prevConnMap[item.id]
-
+            val prev = prevConnMap[key]
             if (prev == null) {
                 newConnCount += 1L
             }
@@ -1091,82 +1242,45 @@ class WindowsMihomoController(
 
             if (upInc > 0L || downInc > 0L) {
                 if (isDirect) {
-                    directUpDelta += upInc
-                    directDownDelta += downInc
+                    directUpActive += upInc
+                    directDownActive += downInc
                 } else {
-                    proxyUpDelta += upInc
-                    proxyDownDelta += downInc
+                    proxyUpActive += upInc
+                    proxyDownActive += downInc
                 }
             }
-
-            val chainDisplay = if (item.chains.isNotEmpty()) {
-                item.chains.asReversed().joinToString(" -> ")
-            } else if (isDirect) {
-                "DIRECT"
-            } else {
-                mode
-            }
-
-            activeInfoList.add(
-                ActiveConnectionInfo(
-                    id = item.id,
-                    hostOrTarget = item.hostOrTarget,
-                    processName = item.processName,
-                    chainSummary = chainDisplay,
-                    uploadBytes = item.upload,
-                    downloadBytes = item.download
-                )
-            )
         }
 
-        val accountedUp =
-            directUpDelta + proxyUpDelta
+        val accountedUp = directUpActive + proxyUpActive
+        val accountedDown = directDownActive + proxyDownActive
 
-        val accountedDown =
-            directDownDelta + proxyDownDelta
+        val uncountedUp = max(0L, globalUpDelta - accountedUp)
+        val uncountedDown = max(0L, globalDownDelta - accountedDown)
 
-        val uncountedUp = max(
-            0L,
-            globalUpDelta - accountedUp
-        )
-
-        val uncountedDown = max(
-            0L,
-            globalDownDelta - accountedDown
-        )
+        var directUpStats = directUpActive
+        var directDownStats = directDownActive
+        var proxyUpStats = proxyUpActive
+        var proxyDownStats = proxyDownActive
 
         if (uncountedUp > 0L || uncountedDown > 0L) {
             if (mode == "直连") {
-                directUpDelta += uncountedUp
-                directDownDelta += uncountedDown
+                directUpStats += uncountedUp
+                directDownStats += uncountedDown
             } else {
-                proxyUpDelta += uncountedUp
-                proxyDownDelta += uncountedDown
-            }
-
-            if (newConnCount == 0L) {
-                newConnCount = 1L
+                proxyUpStats += uncountedUp
+                proxyDownStats += uncountedDown
             }
         }
 
-        // 保存本次连接快照，用于下一次计算流量增量。
         prevConnMap.clear()
         prevConnMap.putAll(currentMap)
 
-        val dUpRate =
-            (directUpDelta / elapsedSec).toLong()
-
-        val dDownRate =
-            (directDownDelta / elapsedSec).toLong()
-
-        val pUpRate =
-            (proxyUpDelta / elapsedSec).toLong()
-
-        val pDownRate =
-            (proxyDownDelta / elapsedSec).toLong()
-
-        // 真正的当前连接数，以 Mihomo /connections 返回的数组长度为准。
-        val actualConnectionCount = parsedConns.size.toLong()
+        // 实时速度只按当前存活连接的增量计算；短连接 uncounted 只进累计统计，
+        // 这样没有活动连接增长时会立即回到 0 Bytes/s。
+        val dUpRate = (directUpActive / elapsedSec).toLong()
+        val dDownRate = (directDownActive / elapsedSec).toLong()
+        val pUpRate = (proxyUpActive / elapsedSec).toLong()
+        val pDownRate = (proxyDownActive / elapsedSec).toLong()
 
         TrafficSample(
             speeds = RealtimeTrafficSpeeds(
@@ -1175,20 +1289,14 @@ class WindowsMihomoController(
                 proxyUploadSpeed = formatRate(pUpRate),
                 proxyDownloadSpeed = formatRate(pDownRate)
             ),
-
             deltaStats = PersistentTrafficStats(
-                // 修复：不再硬编码为 0。
                 connectedCount = actualConnectionCount,
-
                 forwardedCount = newConnCount,
-
-                directUploadBytes = directUpDelta,
-                directDownloadBytes = directDownDelta,
-
-                proxyUploadBytes = proxyUpDelta,
-                proxyDownloadBytes = proxyDownDelta
+                directUploadBytes = directUpStats,
+                directDownloadBytes = directDownStats,
+                proxyUploadBytes = proxyUpStats,
+                proxyDownloadBytes = proxyDownStats
             ),
-
             activeConnections = actualConnectionCount,
             activeConnectionsList = activeInfoList,
             externalRefsList = externalRefs
@@ -1246,6 +1354,7 @@ class WindowsMihomoController(
 
     private data class ParsedConn(
         val id: String,
+        val start: String,
         val upload: Long,
         val download: Long,
         val chains: List<String>,
@@ -1253,17 +1362,9 @@ class WindowsMihomoController(
         val processName: String
     )
 
-    /**
-     * 解析 Mihomo /connections JSON。
-     *
-     * 修复重点：
-     * connections 是一个 JSON 数组。
-     * 从数组内部开始遍历时，初始深度必须为 1。
-     */
     private fun parseConnectionsJson(
         json: String
     ): List<ParsedConn> {
-
         val result = ArrayList<ParsedConn>()
 
         val arrayStart = json.indexOf("\"connections\"")
@@ -1272,16 +1373,12 @@ class WindowsMihomoController(
             return result
         }
 
-        val bracketStart = json.indexOf(
-            '[',
-            arrayStart
-        )
+        val bracketStart = json.indexOf('[', arrayStart)
 
         if (bracketStart < 0) {
             return result
         }
 
-        // 关键修复：数组本身处于第一层。
         var depth = 1
 
         var objStart = -1
@@ -1332,6 +1429,11 @@ class WindowsMihomoController(
                             objStr,
                             "id"
                         ) ?: "conn_$i"
+
+                        val start = extractJsonString(
+                            objStr,
+                            "start"
+                        ).orEmpty()
 
                         val up = extractJsonLong(
                             objStr,
@@ -1417,6 +1519,7 @@ class WindowsMihomoController(
                         result.add(
                             ParsedConn(
                                 id = id,
+                                start = start,
                                 upload = up,
                                 download = down,
                                 chains = chains,
@@ -1477,19 +1580,13 @@ class WindowsMihomoController(
             return emptyList()
         }
 
-        val arrStart = obj.indexOf(
-            '[',
-            keyIdx
-        )
+        val arrStart = obj.indexOf('[', keyIdx)
 
         if (arrStart < 0) {
             return emptyList()
         }
 
-        val arrEnd = obj.indexOf(
-            ']',
-            arrStart + 1
-        )
+        val arrEnd = obj.indexOf(']', arrStart + 1)
 
         if (arrEnd < 0) {
             return emptyList()

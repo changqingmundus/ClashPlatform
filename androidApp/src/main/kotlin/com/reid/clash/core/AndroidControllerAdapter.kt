@@ -4,14 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
-import com.reid.clash.core.TrafficSample
+import com.reid.clash.MihomoHttpApi
+import com.reid.clash.MihomoVpnService
 import com.reid.clash.main.pages.ProxyGroupItem
-import com.reid.clash.main.pages.parseProxyGroupsFromYaml
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
@@ -26,6 +21,10 @@ class AndroidControllerAdapter(
     private val mihomoApi = MihomoHttpApi(
         baseUrl = "http://127.0.0.1:9090",
         secret = null
+    )
+
+    private val proxiesClient = MihomoProxiesClient(
+        baseUrlProvider = { "127.0.0.1:9090" }
     )
 
     fun isRunning(): Boolean = controller.isRunning()
@@ -136,40 +135,14 @@ class AndroidControllerAdapter(
     suspend fun selectProxyNode(
         groupName: String,
         nodeName: String
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            mihomoApi.selectProxy(groupName, nodeName)
-        }
-    }
+    ): Result<Unit> = proxiesClient.selectProxy(groupName, nodeName)
 
     suspend fun testGroupDelays(
         nodeNames: List<String>
-    ): Map<String, Long?> = coroutineScope {
-        nodeNames.map { node ->
-            async(Dispatchers.IO) {
-                val delay = runCatching {
-                    val raw = mihomoApi.getProxyDelay(node)
-                    JSONObject(raw).optLong("delay", -1L)
-                        .takeIf { it > 0L }
-                }.getOrNull()
-
-                node to delay
-            }
-        }.awaitAll().toMap(LinkedHashMap())
-    }
+    ): Map<String, Long?> = proxiesClient.testGroupDelays(nodeNames)
 
     suspend fun fetchProxiesGroups(): Result<List<ProxyGroupItem>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val configFile = activeConfigFile ?: controller.defaultConfigFile
-                val yaml = if (configFile.exists() && configFile.isFile) {
-                    configFile.readText(Charsets.UTF_8)
-                } else {
-                    ""
-                }
-                parseProxyGroupsFromYaml(yaml)
-            }
-        }
+        proxiesClient.fetchGroups()
 
     fun updateConfig(patch: JSONObject): Result<String> {
         return runCatching { mihomoApi.updateConfig(patch) }

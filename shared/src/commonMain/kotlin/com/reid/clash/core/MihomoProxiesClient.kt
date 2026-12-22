@@ -6,9 +6,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 
 class MihomoProxiesClient(
     private val baseUrlProvider: () -> String,
@@ -25,34 +22,54 @@ class MihomoProxiesClient(
         return withScheme.trimEnd('/')
     }
 
-    private fun openConnection(path: String, method: String): HttpURLConnection {
-        val url = URL("${normalizedBaseUrl()}$path")
-        return (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 4000
-            readTimeout = 6000
-            setRequestProperty("Accept", "application/json")
-            val secret = secretProvider().trim()
-            if (secret.isNotEmpty()) {
-                setRequestProperty("Authorization", "Bearer $secret")
-            }
+    private fun authHeaders(): Map<String, String> {
+        val headers = linkedMapOf("Accept" to "application/json")
+        val secret = secretProvider().trim()
+        if (secret.isNotEmpty()) {
+            headers["Authorization"] = "Bearer $secret"
         }
+        return headers
     }
 
-    private fun encodeSegment(value: String): String =
-        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    private fun encodeSegment(value: String): String {
+        val bytes = value.encodeToByteArray()
+        val hex = "0123456789ABCDEF"
+        val sb = StringBuilder()
+        for (b in bytes) {
+            val c = b.toInt() and 0xFF
+            val isUnreserved =
+                (c in 'A'.code..'Z'.code) ||
+                    (c in 'a'.code..'z'.code) ||
+                    (c in '0'.code..'9'.code) ||
+                    c == '-'.code ||
+                    c == '_'.code ||
+                    c == '.'.code ||
+                    c == '~'.code
+
+            if (isUnreserved) {
+                sb.append(c.toChar())
+            } else {
+                sb.append('%')
+                sb.append(hex[c shr 4])
+                sb.append(hex[c and 0x0F])
+            }
+        }
+        return sb.toString()
+    }
 
     suspend fun fetchGroups(): Result<List<ProxyGroupItem>> = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = openConnection("/proxies", "GET")
-            val code = conn.responseCode
-            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.use { it.readText() }.orEmpty()
-            conn.disconnect()
-            if (code !in 200..299) {
-                error("读取内核节点失败 (HTTP $code)")
+            val response = platformHttpRequest(
+                method = "GET",
+                url = "${normalizedBaseUrl()}/proxies",
+                headers = authHeaders()
+            )
+
+            if (response.statusCode !in 200..299) {
+                error("读取内核节点失败 (HTTP ${response.statusCode})")
             }
 
+            val body = response.body
             val rootObj = (JsonParser(body).parseValue() as? Map<*, *>).orEmpty()
 
             @Suppress("UNCHECKED_CAST")
@@ -92,10 +109,13 @@ class MihomoProxiesClient(
             val groupTypes = setOf("Selector", "URLTest", "Fallback", "LoadBalance")
             val groupEntries = map.values.filter { entry ->
                 entry.name.equals("GLOBAL", ignoreCase = true) ||
-                        (entry.type in groupTypes && entry.all.isNotEmpty())
+                    (entry.type in groupTypes && entry.all.isNotEmpty())
             }
 
-            val (globals, others) = groupEntries.partition { it.name.equals("GLOBAL", ignoreCase = true) }
+            val (globals, others) = groupEntries.partition {
+                it.name.equals("GLOBAL", ignoreCase = true)
+            }
+
             (globals + others).map { group ->
                 val nodes = group.all.map { nodeName ->
                     val detail = map[nodeName]
@@ -105,7 +125,8 @@ class MihomoProxiesClient(
                         delayMs = detail?.latestDelay
                     )
                 }
-                val selected = group.now?.takeIf { it.isNotBlank() } ?: nodes.firstOrNull()?.name.orEmpty()
+                val selected = group.now?.takeIf { it.isNotBlank() }
+                    ?: nodes.firstOrNull()?.name.orEmpty()
                 ProxyGroupItem(
                     name = group.name,
                     selectedNode = selected,
@@ -115,21 +136,22 @@ class MihomoProxiesClient(
         }
     }
 
-    suspend fun selectProxy(groupName: String, nodeName: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun selectProxy(
+        groupName: String,
+        nodeName: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = openConnection("/proxies/${encodeSegment(groupName)}", "PUT").apply {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                outputStream.use { out ->
-                    out.write("""{"name":"${escapeJson(nodeName)}"}""".toByteArray(Charsets.UTF_8))
-                }
-            }
-            val code = conn.responseCode
-            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.use { it.readText() }.orEmpty()
-            conn.disconnect()
-            if (code !in 200..299) {
-                error("切换节点失败 (HTTP $code): $body")
+            val response = platformHttpRequest(
+                method = "PUT",
+                url = "${normalizedBaseUrl()}/proxies/${encodeSegment(groupName)}",
+                headers = authHeaders() + mapOf(
+                    "Content-Type" to "application/json; charset=utf-8"
+                ),
+                body = """{"name":"${escapeJson(nodeName)}"}"""
+            )
+
+            if (response.statusCode !in 200..299) {
+                error("切换节点失败 (HTTP ${response.statusCode}): ${response.body}")
             }
         }
     }
@@ -141,17 +163,17 @@ class MihomoProxiesClient(
     ): Long = withContext(Dispatchers.IO) {
         runCatching {
             val path = "/proxies/${encodeSegment(nodeName)}/delay" +
-                    "?url=${encodeSegment(testUrl)}&timeout=$timeoutMs"
-            val conn = openConnection(path, "GET")
-            val code = conn.responseCode
-            val body = if (code in 200..299) {
-                conn.inputStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            } else {
-                ""
-            }
-            conn.disconnect()
-            if (code !in 200..299) return@runCatching -1L
-            val obj = (JsonParser(body).parseValue() as? Map<*, *>).orEmpty()
+                "?url=${encodeSegment(testUrl)}&timeout=$timeoutMs"
+
+            val response = platformHttpRequest(
+                method = "GET",
+                url = "${normalizedBaseUrl()}$path",
+                headers = authHeaders()
+            )
+
+            if (response.statusCode !in 200..299) return@runCatching -1L
+
+            val obj = (JsonParser(response.body).parseValue() as? Map<*, *>).orEmpty()
             val delay = (obj["delay"] as? Number)?.toLong() ?: -1L
             if (delay > 0L) delay else -1L
         }.getOrDefault(-1L)
@@ -194,24 +216,21 @@ class MihomoProxiesClient(
                     consumeLiteral("true")
                     true
                 }
-
                 'f' -> {
                     consumeLiteral("false")
                     false
                 }
-
                 'n' -> {
                     consumeLiteral("null")
                     null
                 }
-
                 else -> parseNumber()
             }
         }
 
         private fun parseObject(): Map<String, Any?> {
             val map = linkedMapOf<String, Any?>()
-            index++ // '{'
+            index++
             skipWhitespace()
             if (index < text.length && text[index] == '}') {
                 index++
@@ -240,7 +259,7 @@ class MihomoProxiesClient(
 
         private fun parseArray(): List<Any?> {
             val list = mutableListOf<Any?>()
-            index++ // '['
+            index++
             skipWhitespace()
             if (index < text.length && text[index] == ']') {
                 index++
@@ -262,7 +281,7 @@ class MihomoProxiesClient(
         }
 
         private fun parseString(): String {
-            index++ // opening '"'
+            index++
             val sb = StringBuilder()
             while (index < text.length) {
                 val ch = text[index++]
@@ -284,7 +303,6 @@ class MihomoProxiesClient(
                                 index += 4
                             }
                         }
-
                         else -> sb.append(esc)
                     }
                 } else {
@@ -296,7 +314,9 @@ class MihomoProxiesClient(
 
         private fun parseNumber(): Number {
             val start = index
-            while (index < text.length && (text[index].isDigit() || text[index] in setOf('-', '+', '.', 'e', 'E'))) {
+            while (index < text.length &&
+                (text[index].isDigit() || text[index] in setOf('-', '+', '.', 'e', 'E'))
+            ) {
                 index++
             }
             val raw = text.substring(start, index)
