@@ -579,9 +579,12 @@ data class OverviewCardsRuntimeInfo(
  */
 fun buildOverviewCardsRuntimeInfo(
     endpoint: RuntimeEndpointConfig,
-    fullSettings: FullAppSettings? = null
+    fullSettings: FullAppSettings? = null,
+    activeListenAddress: String? = null
 ): OverviewCardsRuntimeInfo {
-    val resolvedHttpSocksListen = "${endpoint.httpSocksHost}:${endpoint.httpSocksPort ?: 7890}"
+    val resolvedHttpSocksListen = activeListenAddress?.takeIf { it.isNotBlank() }
+        ?: endpoint.httpSocksPort?.let { "${endpoint.httpSocksHost}:$it" }
+        ?: ""
     val resolvedExternalCtrlListen = endpoint.externalCtrlAddress?.takeIf { it.isNotBlank() }
         ?: "${endpoint.externalCtrlHost}:${endpoint.externalCtrlPort ?: 9090}"
     val resolvedSysProxy = endpoint.systemProxyAddress?.takeIf { it.isNotBlank() }
@@ -606,6 +609,15 @@ fun buildOverviewCardsRuntimeInfo(
         externalWebUiUrl = endpoint.externalWebUiUrl
     )
 }
+
+data class OverviewRuntimeState(
+    val systemProxyEnabled: Boolean = false,
+    val systemProxyListen: String? = null,
+    val tunEnabled: Boolean = false,
+    val dnsEnabled: Boolean = false,
+    val httpSocksEnabled: Boolean = false,
+    val externalCtrlEnabled: Boolean = false
+)
 
 /**
  * 當前活躍連接明細（域名/目標地址、進程名、代理鏈路與流量）
@@ -757,6 +769,8 @@ private fun scaleImageHighQuality(
 
 @Composable
 fun OverviewPage(
+    runtimeState: OverviewRuntimeState = OverviewRuntimeState(),
+    onRuntimeStateChange: ((OverviewRuntimeState) -> Unit)? = null,
     onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?, listenAddress: String?) -> Unit) -> Unit)? = null,
     onModeChange: ((mode: String, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null,
     onTunToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)? = null,
@@ -783,11 +797,17 @@ fun OverviewPage(
     val strings = remember(uiLang) { stringsFor(uiLang) }
     val fontFamily = remember(uiLang) { resolveUnifiedFontFamily(uiLang) }
 
-    val effectiveCardsInfo = remember(endpointConfig, fullSettings, cardsRuntimeInfo) {
-        if (endpointConfig != null) {
-            buildOverviewCardsRuntimeInfo(endpointConfig, fullSettings)
+    val effectiveCardsInfo = remember(endpointConfig, fullSettings, cardsRuntimeInfo, runtimeState.systemProxyListen) {
+        val base = if (endpointConfig != null) {
+            buildOverviewCardsRuntimeInfo(endpointConfig, fullSettings, runtimeState.systemProxyListen)
         } else {
             cardsRuntimeInfo
+        }
+        val activeListen = runtimeState.systemProxyListen?.takeIf { it.isNotBlank() }
+        if (activeListen != null && runtimeState.systemProxyEnabled) {
+            base.copy(systemProxyListen = activeListen, httpSocksListen = activeListen)
+        } else {
+            base
         }
     }
 
@@ -824,7 +844,11 @@ fun OverviewPage(
     var lastSampleTimeMs by remember { mutableStateOf(platformCurrentTimeMillis()) }
     var computedSpeeds by remember { mutableStateOf(speeds) }
 
-    val isKernelRunning = systemProxy || tunEnabled || dnsEnabled || httpSocksEnabled || externalCtrlEnabled
+    val isKernelRunning = runtimeState.systemProxyEnabled ||
+            runtimeState.tunEnabled ||
+            runtimeState.dnsEnabled ||
+            runtimeState.httpSocksEnabled ||
+            runtimeState.externalCtrlEnabled
 
     val effectiveProfileName = remember(activeProfileName, isKernelRunning) {
         resolveEffectiveProfileName(activeProfileName, isKernelRunning)
@@ -994,26 +1018,32 @@ fun OverviewPage(
     val handleSystemProxyChange: (Boolean) -> Unit = { targetEnabled ->
         if (!proxyLoading) {
             if (onSystemProxyToggle == null) {
-                systemProxy = targetEnabled
-                systemProxyOverrideAddr = if (targetEnabled) effectiveCardsInfo.systemProxyListen else null
+                val nextListen =
+                    if (targetEnabled) effectiveCardsInfo.systemProxyListen.takeIf { it.isNotBlank() } else null
+                onRuntimeStateChange?.invoke(
+                    runtimeState.copy(
+                        systemProxyEnabled = targetEnabled,
+                        systemProxyListen = nextListen
+                    )
+                )
                 if (!targetEnabled) {
-                    connBytesSnapshot.clear()
-                    computedSpeeds = RealtimeTrafficSpeeds()
+                    connBytesSnapshot.clear(); computedSpeeds = RealtimeTrafficSpeeds()
                 }
             } else {
                 proxyLoading = true
                 onSystemProxyToggle(targetEnabled) { success, _, listenAddr ->
+                    if (success && !targetEnabled) {
+                        connBytesSnapshot.clear(); computedSpeeds = RealtimeTrafficSpeeds()
+                    }
                     if (success) {
-                        systemProxy = targetEnabled
-                        systemProxyOverrideAddr = if (targetEnabled) {
-                            listenAddr?.takeIf { it.isNotBlank() } ?: effectiveCardsInfo.systemProxyListen
-                        } else {
-                            null
-                        }
-                        if (!targetEnabled) {
-                            connBytesSnapshot.clear()
-                            computedSpeeds = RealtimeTrafficSpeeds()
-                        }
+                        val nextListen = if (targetEnabled) listenAddr?.takeIf { it.isNotBlank() }
+                            ?: effectiveCardsInfo.systemProxyListen.takeIf { it.isNotBlank() } else null
+                        onRuntimeStateChange?.invoke(
+                            runtimeState.copy(
+                                systemProxyEnabled = targetEnabled,
+                                systemProxyListen = nextListen
+                            )
+                        )
                     }
                     proxyLoading = false
                 }
@@ -1176,20 +1206,21 @@ fun OverviewPage(
                             selectedMode = selectedMode,
                             onSelectMode = handleModeSelect,
                             cardsRuntimeInfo = effectiveCardsInfo,
-                            systemProxy = systemProxy,
-                            systemProxyListenAddress = systemProxyOverrideAddr,
+                            systemProxy = runtimeState.systemProxyEnabled,
+                            systemProxyListenAddress = runtimeState.systemProxyListen
+                                ?: effectiveCardsInfo.systemProxyListen,
                             onSystemProxyChange = handleSystemProxyChange,
                             proxyLoading = proxyLoading,
-                            tunEnabled = tunEnabled,
+                            tunEnabled = runtimeState.tunEnabled,
                             tunLoading = tunLoading,
                             onTunChange = handleTunChange,
-                            dnsEnabled = dnsEnabled,
+                            dnsEnabled = runtimeState.dnsEnabled,
                             dnsLoading = dnsLoading,
                             onDnsChange = handleDnsChange,
-                            httpSocksEnabled = httpSocksEnabled,
+                            httpSocksEnabled = runtimeState.httpSocksEnabled,
                             httpSocksLoading = httpSocksLoading,
                             onHttpSocksChange = handleHttpSocksChange,
-                            externalCtrlEnabled = externalCtrlEnabled,
+                            externalCtrlEnabled = runtimeState.externalCtrlEnabled,
                             externalCtrlLoading = externalCtrlLoading,
                             onExternalCtrlChange = handleExternalCtrlChange,
                             onOpenWebUi = handleOpenWebUi,
@@ -1217,20 +1248,21 @@ fun OverviewPage(
                         selectedMode = selectedMode,
                         onSelectMode = handleModeSelect,
                         cardsRuntimeInfo = effectiveCardsInfo,
-                        systemProxy = systemProxy,
-                        systemProxyListenAddress = systemProxyOverrideAddr,
+                        systemProxy = runtimeState.systemProxyEnabled,
+                        systemProxyListenAddress = runtimeState.systemProxyListen
+                            ?: effectiveCardsInfo.systemProxyListen,
                         onSystemProxyChange = handleSystemProxyChange,
                         proxyLoading = proxyLoading,
-                        tunEnabled = tunEnabled,
+                        tunEnabled = runtimeState.tunEnabled,
                         tunLoading = tunLoading,
                         onTunChange = handleTunChange,
-                        dnsEnabled = dnsEnabled,
+                        dnsEnabled = runtimeState.dnsEnabled,
                         dnsLoading = dnsLoading,
                         onDnsChange = handleDnsChange,
-                        httpSocksEnabled = httpSocksEnabled,
+                        httpSocksEnabled = runtimeState.httpSocksEnabled,
                         httpSocksLoading = httpSocksLoading,
                         onHttpSocksChange = handleHttpSocksChange,
-                        externalCtrlEnabled = externalCtrlEnabled,
+                        externalCtrlEnabled = runtimeState.externalCtrlEnabled,
                         externalCtrlLoading = externalCtrlLoading,
                         onExternalCtrlChange = handleExternalCtrlChange,
                         onOpenWebUi = handleOpenWebUi,

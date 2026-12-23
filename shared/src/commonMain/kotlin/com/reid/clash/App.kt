@@ -56,6 +56,7 @@ fun App(
         onClearStats = onClearStats,
         speeds = speeds,
         incomingDeltaStats = incomingDeltaStats,
+        activeProfileName = activeProfileName, // <-- 补上这行
         activeConnectionsList = activeConnectionsList,
         activeMode = activeMode,
         onActiveProfileChanged = onActiveProfileChanged,
@@ -70,6 +71,7 @@ fun App(
         onCreateBugReport = onCreateBugReport,
         onCheckUpdate = onCheckUpdate,
         onOpenDataDirectory = onOpenDataDirectory,
+        externalCtrlListen = externalCtrlListen, // <-- 顺手补上，避免代理页刷新触发器失效
         onFetchProxiesGroups = onFetchProxiesGroups,
         onSelectProxyNode = onSelectProxyNode,
         onTestProxyGroupDelay = onTestProxyGroupDelay

@@ -1373,21 +1373,20 @@ fun main() = application {
                             endpointConfig = endpointConfig,
 
                             onSaveEndpointConfig = { updatedConfig ->
-
                                 coroutineScope.launch {
-
-                                    val res =
-                                        mihomoController.updateEndpointConfig(
-                                            updatedConfig
-                                        )
-
+                                    val res = mihomoController.updateEndpointConfig(updatedConfig)
                                     endpointConfig = updatedConfig
 
                                     cardsRuntimeInfo = if (res.isSuccess) {
                                         res.getOrThrow()
                                     } else {
-                                        buildOverviewCardsRuntimeInfo(updatedConfig, fullSettings)
+                                        buildOverviewCardsRuntimeInfo(
+                                            endpoint = updatedConfig,
+                                            fullSettings = fullSettings,
+                                            activeListenAddress = cardsRuntimeInfo.systemProxyListen.takeIf { it.isNotBlank() }
+                                        )
                                     }
+                                    proxyOrTrafficActive = mihomoController.isRunning()
                                 }
                             },
 

@@ -36,8 +36,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -52,6 +54,7 @@ import com.reid.clash.main.pages.ExternalReferenceInfo
 import com.reid.clash.main.pages.FullAppSettings
 import com.reid.clash.main.pages.OverviewCardsRuntimeInfo
 import com.reid.clash.main.pages.OverviewPage
+import com.reid.clash.main.pages.OverviewRuntimeState
 import com.reid.clash.main.pages.PersistentTrafficStats
 import com.reid.clash.main.pages.ProfilesPage
 import com.reid.clash.main.pages.ProxyGroupItem
@@ -221,6 +224,16 @@ fun MainPage(
     val destinations = MainDestination.entries
     val effectiveCtrlListen = externalCtrlListen.ifBlank { cardsRuntimeInfo.externalCtrlListen }
 
+    // 唯一可信的概览运行态：切 Tab、横竖屏缩放都不重置
+    var overviewRuntimeState by remember { mutableStateOf(OverviewRuntimeState()) }
+
+    LaunchedEffect(cardsRuntimeInfo.systemProxyListen) {
+        val listen = cardsRuntimeInfo.systemProxyListen.takeIf { it.isNotBlank() }
+        if (listen != null && overviewRuntimeState.systemProxyEnabled) {
+            overviewRuntimeState = overviewRuntimeState.copy(systemProxyListen = listen)
+        }
+    }
+
     val systemDark = isSystemInDarkTheme()
     val isDarkTheme = when (fullSettings.themeMode) {
         AppThemeMode.FOLLOW_SYSTEM -> systemDark
@@ -276,6 +289,8 @@ fun MainPage(
                             selectedIndex = selectedDestination,
                             isWideLayout = true,
                             languageMode = effectiveLanguageMode,
+                            overviewRuntimeState = overviewRuntimeState,
+                            onOverviewRuntimeStateChange = { overviewRuntimeState = it },
                             onSystemProxyToggle = onSystemProxyToggle,
                             onModeChange = onModeChange,
                             onTunToggle = onTunToggle,
@@ -316,6 +331,8 @@ fun MainPage(
                             selectedIndex = selectedDestination,
                             isWideLayout = false,
                             languageMode = effectiveLanguageMode,
+                            overviewRuntimeState = overviewRuntimeState,
+                            onOverviewRuntimeStateChange = { overviewRuntimeState = it },
                             onSystemProxyToggle = onSystemProxyToggle,
                             onModeChange = onModeChange,
                             onTunToggle = onTunToggle,
@@ -381,6 +398,8 @@ private fun MainPageContent(
     selectedIndex: Int,
     isWideLayout: Boolean,
     languageMode: AppLanguageMode,
+    overviewRuntimeState: OverviewRuntimeState,
+    onOverviewRuntimeStateChange: (OverviewRuntimeState) -> Unit,
     onSystemProxyToggle: ((targetEnabled: Boolean, onDone: (success: Boolean, message: String?, listenAddress: String?) -> Unit) -> Unit)?,
     onModeChange: ((mode: String, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,
     onTunToggle: ((enabled: Boolean, onDone: (success: Boolean, message: String?) -> Unit) -> Unit)?,
@@ -435,12 +454,78 @@ private fun MainPageContent(
             Box(modifier = Modifier.fillMaxSize()) {
                 when (pageIndex) {
                     0 -> OverviewPage(
-                        onSystemProxyToggle = onSystemProxyToggle,
+                        runtimeState = overviewRuntimeState,
+                        onRuntimeStateChange = onOverviewRuntimeStateChange,
+                        onSystemProxyToggle = onSystemProxyToggle?.let { externalToggle ->
+                            { targetEnabled, onDone ->
+                                externalToggle(targetEnabled) { success, message, listenAddr ->
+                                    if (success) {
+                                        val nextListen = if (targetEnabled) {
+                                            listenAddr?.takeIf { it.isNotBlank() }
+                                                ?: cardsRuntimeInfo.systemProxyListen.takeIf { it.isNotBlank() }
+                                        } else {
+                                            null
+                                        }
+                                        onOverviewRuntimeStateChange(
+                                            overviewRuntimeState.copy(
+                                                systemProxyEnabled = targetEnabled,
+                                                systemProxyListen = nextListen
+                                            )
+                                        )
+                                    }
+                                    onDone(success, message, listenAddr)
+                                }
+                            }
+                        },
                         onModeChange = onModeChange,
-                        onTunToggle = onTunToggle,
-                        onDnsToggle = onDnsToggle,
-                        onHttpSocksToggle = onHttpSocksToggle,
-                        onExternalCtrlToggle = onExternalCtrlToggle,
+                        onTunToggle = onTunToggle?.let { externalToggle ->
+                            { enabled, onDone ->
+                                externalToggle(enabled) { success, message ->
+                                    if (success) {
+                                        onOverviewRuntimeStateChange(
+                                            overviewRuntimeState.copy(tunEnabled = enabled)
+                                        )
+                                    }
+                                    onDone(success, message)
+                                }
+                            }
+                        },
+                        onDnsToggle = onDnsToggle?.let { externalToggle ->
+                            { enabled, onDone ->
+                                externalToggle(enabled) { success, message ->
+                                    if (success) {
+                                        onOverviewRuntimeStateChange(
+                                            overviewRuntimeState.copy(dnsEnabled = enabled)
+                                        )
+                                    }
+                                    onDone(success, message)
+                                }
+                            }
+                        },
+                        onHttpSocksToggle = onHttpSocksToggle?.let { externalToggle ->
+                            { enabled, onDone ->
+                                externalToggle(enabled) { success, message ->
+                                    if (success) {
+                                        onOverviewRuntimeStateChange(
+                                            overviewRuntimeState.copy(httpSocksEnabled = enabled)
+                                        )
+                                    }
+                                    onDone(success, message)
+                                }
+                            }
+                        },
+                        onExternalCtrlToggle = onExternalCtrlToggle?.let { externalToggle ->
+                            { enabled, onDone ->
+                                externalToggle(enabled) { success, message ->
+                                    if (success) {
+                                        onOverviewRuntimeStateChange(
+                                            overviewRuntimeState.copy(externalCtrlEnabled = enabled)
+                                        )
+                                    }
+                                    onDone(success, message)
+                                }
+                            }
+                        },
                         onManageExternalRefs = onManageExternalRefs,
                         onClearStats = onClearStats,
                         speeds = speeds,

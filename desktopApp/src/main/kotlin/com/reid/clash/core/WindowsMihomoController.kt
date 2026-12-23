@@ -11,6 +11,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.awt.Desktop
 import java.io.File
+import java.net.BindException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -63,6 +67,12 @@ class WindowsMihomoController(
     @Volatile
     var activeControllerAddress: String = defaultControllerAddress
         private set
+
+    @Volatile
+    private var runtimeMixedPortOverride: Int? = null
+
+    @Volatile
+    private var runtimeExternalCtrlOverride: String? = null
 
     private data class ConnBytes(
         val upload: Long,
@@ -123,6 +133,46 @@ class WindowsMihomoController(
                 else -> "rule"
             }
         }
+
+        private fun normalizeBindHost(host: String): String {
+            val clean = host.trim()
+            return when {
+                clean.isBlank() -> "127.0.0.1"
+                clean == "0.0.0.0" || clean == "::" || clean == "[::]" -> "127.0.0.1"
+                else -> clean
+            }
+        }
+
+        private fun isPortAvailable(host: String, port: Int): Boolean {
+            if (port !in 1..65535) return false
+            return try {
+                ServerSocket().use { socket ->
+                    socket.reuseAddress = true
+                    val addr = InetAddress.getByName(normalizeBindHost(host))
+                    socket.bind(InetSocketAddress(addr, port), 1)
+                    true
+                }
+            } catch (_: BindException) {
+                false
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun allocateFreePort(host: String = "127.0.0.1"): Int {
+            return ServerSocket().use { socket ->
+                socket.reuseAddress = true
+                val addr = InetAddress.getByName(normalizeBindHost(host))
+                socket.bind(InetSocketAddress(addr, 0), 1)
+                socket.localPort
+            }
+        }
+
+        private fun isBindConflictLog(logTail: String): Boolean {
+            return logTail.contains("bind", ignoreCase = true) ||
+                    logTail.contains("address already in use", ignoreCase = true) ||
+                    logTail.contains("10048")
+        }
     }
 
     private fun resetSamplingState() {
@@ -147,15 +197,6 @@ class WindowsMihomoController(
             ""
         }
 
-        val cfgProxyPort = mixedPortRegex.find(rawText)
-            ?.groupValues
-            ?.getOrNull(1)
-            ?.toIntOrNull()
-            ?: portRegex.find(rawText)
-                ?.groupValues
-                ?.getOrNull(1)
-                ?.toIntOrNull()
-
         val cfgExtCtrl = extCtrlRegex.find(rawText)
             ?.groupValues
             ?.getOrNull(1)
@@ -172,34 +213,33 @@ class WindowsMihomoController(
             ?.getOrNull(1)
             ?.trim()
 
-        val effectiveHttpPort = endpointConfig.httpSocksPort
-            ?: cfgProxyPort
-            ?: defaultProxyServer.substringAfter(":", "7890").toIntOrNull()
-            ?: 7890
+        val httpHost = normalizeBindHost(
+            endpointConfig.httpSocksHost.ifBlank { "127.0.0.1" }
+        )
 
-        val httpHost = endpointConfig.httpSocksHost.ifBlank {
-            "127.0.0.1"
-        }
+        // 只改代理端口：优先用本次已分配的随机端口；首次则直接申请空闲端口，不走 7890
+        val effectiveHttpPort = runtimeMixedPortOverride
+            ?: allocateFreePort(httpHost).also { runtimeMixedPortOverride = it }
 
         val httpSocksListen = "$httpHost:$effectiveHttpPort"
 
         val sysProxyListen = endpointConfig.systemProxyAddress
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.isNotBlank() && !it.endsWith(":7890") }
             ?: httpSocksListen
 
+        // 外部控制端口保留原逻辑（配置 / endpointConfig / 默认 9090），不改掉你的控制入口
         val normalizedCfgCtrl = when {
             cfgExtCtrl.isNullOrBlank() -> null
             cfgExtCtrl.startsWith(":") -> "127.0.0.1$cfgExtCtrl"
             cfgExtCtrl.startsWith("0.0.0.0:") ->
                 "127.0.0.1:${cfgExtCtrl.substringAfter(":")}"
+
             else -> cfgExtCtrl
         }
 
         val effectiveCtrlListen = when {
             endpointConfig.externalCtrlPort != null -> {
-                val ctrlHost = endpointConfig.externalCtrlHost.ifBlank {
-                    "127.0.0.1"
-                }
+                val ctrlHost = endpointConfig.externalCtrlHost.ifBlank { "127.0.0.1" }
                 "$ctrlHost:${endpointConfig.externalCtrlPort}"
             }
 
@@ -217,6 +257,7 @@ class WindowsMihomoController(
             cfgDnsListen.startsWith(":") -> "127.0.0.1$cfgDnsListen"
             cfgDnsListen.startsWith("0.0.0.0:") ->
                 "127.0.0.1:${cfgDnsListen.substringAfter(":")}"
+
             else -> cfgDnsListen
         }
 
@@ -253,6 +294,8 @@ class WindowsMihomoController(
     ): Result<OverviewCardsRuntimeInfo> =
         withContext(Dispatchers.IO) {
             endpointConfig = newConfig
+            runtimeMixedPortOverride = null
+            runtimeExternalCtrlOverride = null
 
             val runtimeInfo = syncEffectiveAddressesFromConfig()
 
@@ -269,7 +312,7 @@ class WindowsMihomoController(
                 }
             }
 
-            Result.success(runtimeInfo)
+            Result.success(syncEffectiveAddressesFromConfig())
         }
 
     fun resolveListenAddress(): String {
@@ -316,12 +359,47 @@ class WindowsMihomoController(
             ""
         }
 
-        val targetMixedPort = info.httpSocksListen
-            .substringAfter(":", "7890")
-            .toIntOrNull()
+        val httpHost = endpointConfig.httpSocksHost.ifBlank { "127.0.0.1" }
+        val preferredMixedPort = runtimeMixedPortOverride
+            ?: endpointConfig.httpSocksPort
+            ?: info.httpSocksListen.substringAfter(":", "7890").toIntOrNull()
             ?: 7890
 
-        val targetExtCtrl = info.externalCtrlListen
+        val resolvedMixedPort = if (isPortAvailable(httpHost, preferredMixedPort)) {
+            preferredMixedPort
+        } else {
+            allocateFreePort(httpHost).also {
+                println("[Mihomo] mixed-port $preferredMixedPort in use, allocated $it")
+            }
+        }
+
+        val preferredCtrl = runtimeExternalCtrlOverride ?: info.externalCtrlListen
+        val ctrlHost = preferredCtrl.substringBeforeLast(":", "127.0.0.1")
+        val preferredCtrlPort = preferredCtrl.substringAfterLast(":", "9090").toIntOrNull() ?: 9090
+
+        var resolvedCtrlPort = if (isPortAvailable(ctrlHost, preferredCtrlPort)) {
+            preferredCtrlPort
+        } else {
+            allocateFreePort(ctrlHost).also {
+                println("[Mihomo] external-controller port $preferredCtrlPort in use, allocated $it")
+            }
+        }
+
+        if (
+            normalizeBindHost(ctrlHost) == normalizeBindHost(httpHost) &&
+            resolvedCtrlPort == resolvedMixedPort
+        ) {
+            resolvedCtrlPort = allocateFreePort(ctrlHost)
+        }
+
+        val targetMixedPort = resolvedMixedPort
+        val targetExtCtrl = "$ctrlHost:$resolvedCtrlPort"
+
+        runtimeMixedPortOverride = targetMixedPort
+        runtimeExternalCtrlOverride = targetExtCtrl
+        activeListenAddress = "$httpHost:$targetMixedPort"
+        activeControllerAddress = targetExtCtrl
+
         val apiMode = mapUiModeToApiMode(currentMode)
 
         var replacedMixedPort = false
@@ -389,8 +467,8 @@ class WindowsMihomoController(
             updatedLines.joinToString("\n")
         } else {
             prefixLines.joinToString("\n") +
-                "\n" +
-                updatedLines.joinToString("\n")
+                    "\n" +
+                    updatedLines.joinToString("\n")
         }
 
         runtimeConfigFile.writeText(
@@ -475,10 +553,8 @@ class WindowsMihomoController(
                 logFile.createNewFile()
             }
 
-            val activeConfig = prepareRuntimeConfig()
-
+            var activeConfig = prepareRuntimeConfig()
             var newProcess = launchProcess(activeConfig)
-
             delay(500)
 
             if (!newProcess.isAlive && configFile.isFile) {
@@ -489,12 +565,31 @@ class WindowsMihomoController(
                 if (errTail.contains("Parse config error", ignoreCase = true)) {
                     println(
                         "[Mihomo] Runtime config parse warning, " +
-                            "fallback to original config.yaml"
+                                "fallback to original config.yaml"
                     )
 
                     newProcess = launchProcess(configFile)
                     delay(500)
                 }
+            }
+
+            var attempts = 0
+            while (!newProcess.isAlive && attempts < 2) {
+                val errTail = runCatching {
+                    logFile.readText().takeLast(2000)
+                }.getOrDefault("")
+
+                if (!isBindConflictLog(errTail)) {
+                    break
+                }
+
+                attempts++
+                println("[Mihomo] Bind conflict detected, reallocating free ports (attempt $attempts)")
+                runtimeMixedPortOverride = null
+                runtimeExternalCtrlOverride = null
+                activeConfig = prepareRuntimeConfig()
+                newProcess = launchProcess(activeConfig)
+                delay(500)
             }
 
             if (!newProcess.isAlive) {
@@ -508,7 +603,7 @@ class WindowsMihomoController(
                 return@withContext Result.failure(
                     IllegalStateException(
                         "Mihomo exited during startup. " +
-                            "Exit code: $exitCode\n$logContent"
+                                "Exit code: $exitCode\n$logContent"
                     )
                 )
             }
@@ -523,8 +618,8 @@ class WindowsMihomoController(
 
             println(
                 "[Mihomo] Core started, " +
-                    "proxy=$activeListenAddress, " +
-                    "controller=$activeControllerAddress"
+                        "proxy=$activeListenAddress, " +
+                        "controller=$activeControllerAddress"
             )
 
             Result.success(Unit)
@@ -554,6 +649,8 @@ class WindowsMihomoController(
             }
 
             process = null
+            runtimeMixedPortOverride = null
+            runtimeExternalCtrlOverride = null
             resetSamplingState()
 
             println("[Mihomo] Core stopped")
@@ -570,10 +667,10 @@ class WindowsMihomoController(
         val info = syncEffectiveAddressesFromConfig()
 
         val targetServer = if (enabled) {
-            (listenAddress ?: info.systemProxyListen)
+            (listenAddress ?: activeListenAddress.takeIf { it.isNotBlank() } ?: info.systemProxyListen)
                 .ifBlank { defaultProxyServer }
         } else {
-            info.systemProxyListen.ifBlank { defaultProxyServer }
+            activeListenAddress.ifBlank { info.systemProxyListen }.ifBlank { defaultProxyServer }
         }
 
         val res = WindowsSystemProxy.setEnabled(
@@ -775,9 +872,10 @@ class WindowsMihomoController(
                 }
             }
 
+            val latestInfo = syncEffectiveAddressesFromConfig()
             Result.success(
                 if (enabled) {
-                    "HTTP 与 Socks5 已监听在 ${info.httpSocksListen}"
+                    "HTTP 与 Socks5 已监听在 ${latestInfo.httpSocksListen}"
                 } else {
                     "HTTP 与 Socks5 已关闭"
                 }
@@ -788,7 +886,7 @@ class WindowsMihomoController(
         enabled: Boolean,
         openWebUi: Boolean = true
     ): Result<String> = withContext(Dispatchers.IO) {
-        val info = syncEffectiveAddressesFromConfig()
+        syncEffectiveAddressesFromConfig()
 
         if (!enabled) {
             return@withContext Result.success("外部控制已关闭")
@@ -805,6 +903,7 @@ class WindowsMihomoController(
             }
         }
 
+        val info = syncEffectiveAddressesFromConfig()
         val baseUrl = getControllerBaseUrl().trimEnd('/')
         val secret = getEffectiveSecret()
 
@@ -1105,7 +1204,6 @@ class WindowsMihomoController(
         val activeInfoList = buildActiveConnectionList(parsedConns, mode)
         val actualConnectionCount = parsedConns.size.toLong()
 
-        // 预热阶段：只建立基线，不输出速度，避免内核启动/系统代理开启瞬间的初始化流量产生假尖峰
         if (warmupFrames > 0) {
             prevConnMap.clear()
             for (item in parsedConns) {
@@ -1275,8 +1373,6 @@ class WindowsMihomoController(
         prevConnMap.clear()
         prevConnMap.putAll(currentMap)
 
-        // 实时速度只按当前存活连接的增量计算；短连接 uncounted 只进累计统计，
-        // 这样没有活动连接增长时会立即回到 0 Bytes/s。
         val dUpRate = (directUpActive / elapsedSec).toLong()
         val dDownRate = (directDownActive / elapsedSec).toLong()
         val pUpRate = (proxyUpActive / elapsedSec).toLong()
@@ -1340,10 +1436,10 @@ class WindowsMihomoController(
             } &&
             chains.none {
                 !it.equals("DIRECT", ignoreCase = true) &&
-                    !it.startsWith("GLOBAL", ignoreCase = true) &&
-                    it != "规则" &&
-                    it != "全局" &&
-                    it != "直连"
+                        !it.startsWith("GLOBAL", ignoreCase = true) &&
+                        it != "规则" &&
+                        it != "全局" &&
+                        it != "直连"
             }
         ) {
             return true
