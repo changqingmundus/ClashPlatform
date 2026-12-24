@@ -16,6 +16,7 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.util.concurrent.TimeUnit
@@ -48,6 +49,9 @@ class MacOSMihomoController(
     private val logFile = File(coreDir, "mihomo.log")
 
     private var process: Process? = null
+
+    @Volatile
+    private var runtimeMixedPortOverride: Int? = null
 
     private val httpClient: HttpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(2))
@@ -123,6 +127,8 @@ class MacOSMihomoController(
                 else -> "rule"
             }
         }
+
+        private fun allocateFreePort(): Int = ServerSocket(0).use { it.localPort }
     }
 
     fun isRunning(): Boolean {
@@ -154,10 +160,12 @@ class MacOSMihomoController(
         val cfgDnsListen =
             dnsListenRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
 
-        val effectiveHttpPort = endpointConfig.httpSocksPort
-            ?: cfgProxyPort
-            ?: defaultProxyServer.substringAfter(":", "7890").toIntOrNull()
-            ?: 7890
+        // macOS runtime always owns the effective mixed-port. Do not reuse the
+        // static config port (usually 7890), otherwise the UI and system proxy
+        // can point to a port Mihomo is not actually listening on.
+        val effectiveHttpPort = runtimeMixedPortOverride
+            ?: endpointConfig.httpSocksPort?.takeIf { it > 0 }
+            ?: allocateFreePort().also { runtimeMixedPortOverride = it }
 
         val httpHost = endpointConfig.httpSocksHost.ifBlank {
             "127.0.0.1"
@@ -166,7 +174,9 @@ class MacOSMihomoController(
         val httpSocksListen = "$httpHost:$effectiveHttpPort"
 
         val sysProxyListen =
-            endpointConfig.systemProxyAddress?.takeIf { it.isNotBlank() }
+            endpointConfig.systemProxyAddress?.takeIf {
+                it.isNotBlank() && !it.endsWith(":7890")
+            }
                 ?: httpSocksListen
 
         val normalizedCfgCtrl = when {
@@ -251,6 +261,7 @@ class MacOSMihomoController(
         newConfig: RuntimeEndpointConfig
     ): Result<OverviewCardsRuntimeInfo> = withContext(Dispatchers.IO) {
         endpointConfig = newConfig
+        runtimeMixedPortOverride = null
 
         val runtimeInfo = syncEffectiveAddressesFromConfig()
 
@@ -317,8 +328,9 @@ class MacOSMihomoController(
 
         val info = syncEffectiveAddressesFromConfig()
 
-        val targetMixedPort =
-            info.httpSocksListen.substringAfterLast(":").toIntOrNull() ?: 7890
+        val targetMixedPort = info.httpSocksListen.substringAfterLast(":")
+            .toIntOrNull()
+            ?: throw IllegalStateException("找不到有效的 Mihomo 监听端口")
 
         val targetExtCtrl = info.externalCtrlListen
         val apiMode = mapUiModeToApiMode(currentMode)
@@ -580,9 +592,9 @@ class MacOSMihomoController(
 
         val targetServer = if (enabled) {
             (listenAddress ?: info.systemProxyListen)
-                .ifBlank { defaultProxyServer }
+                .ifBlank { activeListenAddress }
         } else {
-            info.systemProxyListen.ifBlank { defaultProxyServer }
+            info.systemProxyListen.ifBlank { activeListenAddress }
         }
 
         val res = MacOSSystemProxy.setEnabled(
@@ -788,8 +800,13 @@ class MacOSMihomoController(
 
             val url = "${getControllerBaseUrl()}/configs"
 
-            val json =
-                """{"mixed-port":${if (enabled) endpointConfig.httpSocksPort ?: 7890 else 0}}"""
+            val port = syncEffectiveAddressesFromConfig().httpSocksListen
+                .substringAfterLast(":")
+                .toIntOrNull()
+                ?: return@withContext Result.failure(
+                    IllegalStateException("找不到有效的 Mihomo 监听端口")
+                )
+            val json = """{"mixed-port":${if (enabled) port else 0}}"""
 
             val (status, body) = sendPatchJson(url, json)
 

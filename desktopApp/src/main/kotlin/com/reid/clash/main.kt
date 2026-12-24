@@ -1189,6 +1189,8 @@ fun main() = application {
                                             return@launch
                                         }
 
+                                        // Always use the address resolved by the controller after
+                                        // Mihomo has started. Do not use stale UI card state here.
                                         cardsRuntimeInfo =
                                             mihomoController.syncEffectiveAddressesFromConfig()
 
@@ -1383,7 +1385,10 @@ fun main() = application {
                                         buildOverviewCardsRuntimeInfo(
                                             endpoint = updatedConfig,
                                             fullSettings = fullSettings,
-                                            activeListenAddress = cardsRuntimeInfo.systemProxyListen.takeIf { it.isNotBlank() }
+                                            activeListenAddress = mihomoController
+                                                .syncEffectiveAddressesFromConfig()
+                                                .systemProxyListen
+                                                .takeIf { it.isNotBlank() }
                                         )
                                     }
                                     proxyOrTrafficActive = mihomoController.isRunning()
